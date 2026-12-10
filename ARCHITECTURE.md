@@ -33,7 +33,7 @@ Rules:
 4. The command buffer's completion handler records GPU time into `PerformanceMonitor`.
 
 The intermediate targets (`SceneTargets`) are created once per drawable size. Nothing is allocated per frame.
-The organism's distance function lives in `Shaders/Organism.h`, so the ray-marcher and the particle simulation use the same surface.
+The organism's distance function lives in `Shaders/Organism.h`, so the ray-marcher and the particle simulation use the same surface. It has a fast mode (baked noise textures from `NoiseFields`, baked on the first frame) and a precise mode (analytic noise) used only for shading normals (TD-012).
 
 ## When rendering runs
 

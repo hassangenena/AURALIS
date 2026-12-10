@@ -47,12 +47,12 @@ Performance numbers are written to the system log every 10 seconds. Use `/usr/bi
 | Metric | Value |
 |---|---|
 | Frame rate | 30.0 FPS (capped on purpose) |
-| GPU time per frame | ~13.5 ms live at 1080×675 px (~8.5 ms offscreen at full GPU clock) |
-| CPU use | ~6% |
-| Memory | ~61 MB |
-| GPU utilization (IOAccelerator) | ~60% (system idle baseline ~8%) |
+| GPU time per frame | ~7.0 ms live at 1080×675 px (~3.6 ms offscreen at full GPU clock) |
+| CPU use | ~5–6% |
+| Memory | ~64 MB |
+| GPU utilization (IOAccelerator) | ~26% (system idle baseline ~8%) |
 
-GPU cost is over the Phase 2 target (about 10 ms) and is the main open issue. See `DEVELOPMENT_LOG.md`.
+GPU cost is within the Phase 2 target (about 10 ms) after the noise-texture optimization (TD-012). See `DEVELOPMENT_LOG.md`.
 
 ## Documentation
 

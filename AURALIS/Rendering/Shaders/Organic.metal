@@ -40,7 +40,8 @@ static float3 backgroundColor(float3 direction, constant FrameUniforms& u) {
     return color;
 }
 
-static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float travelled, constant FrameUniforms& u) {
+static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float travelled, constant FrameUniforms& u,
+                           texture3d<half> warpField, texture3d<half> detailField) {
     const float3 keyDirection = normalize(float3(0.55f, 0.75f, 0.35f));
     const float3 keyColor = float3(1.00f, 0.92f, 0.85f);
     const float3 fillColor = float3(0.18f, 0.30f, 0.55f);
@@ -75,7 +76,7 @@ static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float trave
     color += float3(0.30f, 0.55f, 0.65f) * transmission * 0.35f;
 
     // One-sample ambient occlusion along the normal darkens creases between lobes.
-    float occlusion = saturate(auralis_organismDistance(p + n * 0.18f, u) / 0.18f);
+    float occlusion = saturate(auralis_organismDistance(p + n * 0.18f, u, warpField, detailField) / 0.18f);
     color *= 0.55f + 0.45f * occlusion;
 
     // Depth fog keeps the body embedded in the atmosphere.
@@ -84,7 +85,9 @@ static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float trave
 }
 
 fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_in]],
-                                                constant FrameUniforms& u [[buffer(0)]]) {
+                                                constant FrameUniforms& u [[buffer(0)]],
+                                                texture3d<half> warpField [[texture(0)]],
+                                                texture3d<half> detailField [[texture(1)]]) {
     float3 rayOrigin = u.cameraPosition;
     float3 rayDirection = normalize(u.cameraForward +
                                     in.ndc.x * u.aspect * u.tanHalfFov * u.cameraRight +
@@ -105,7 +108,7 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
         float lastDistance = 1e5f;
         for (int step = 0; step < u.maxSteps && travelled < bounds.y; ++step) {
             float3 p = rayOrigin + rayDirection * travelled;
-            float distance = auralis_organismDistance(p, u);
+            float distance = auralis_organismDistance(p, u, warpField, detailField);
             lastDistance = distance;
             if (distance < 0.0012f * travelled) { hit = true; break; }
             float stepLength = distance * 0.72f;  // under-step: SDF is not exactly Lipschitz
@@ -118,7 +121,8 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
         if (!hit && lastDistance < 0.02f && travelled < bounds.y) { hit = true; }
         if (hit) {
             float3 p = rayOrigin + rayDirection * travelled;
-            color = shadeSurface(p, auralis_organismNormal(p, u), -rayDirection, travelled, u);
+            color = shadeSurface(p, auralis_organismNormal(p, u, warpField, detailField), -rayDirection, travelled, u,
+                                 warpField, detailField);
             depth = travelled;
         } else {
             // Fade the halo out toward the bounding sphere's silhouette so its edge never shows.

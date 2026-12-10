@@ -3,7 +3,7 @@ import simd
 
 /// Encodes one complete frame into any output texture:
 ///
-///   particles (compute) → scene raymarch (HDR + depth) → particles (additive)
+///   [noise bake, first frame] → particles (compute) → scene raymarch (HDR + depth) → particles (additive)
 ///   → bloom prefilter → Gaussian blur → composite (tone map) → output
 ///
 /// Independent of windows and views: `MetalRenderer` uses it for the desktop,
@@ -12,6 +12,7 @@ final class FrameRenderer {
     let context: RenderContext
     let quality: RenderQuality
     let particles: ParticleSystem
+    let noise: NoiseFields
     private let scenePass: ScenePass
     private let postPass: PostProcessPass
     private var targets: SceneTargets?
@@ -19,6 +20,7 @@ final class FrameRenderer {
     init(context: RenderContext, quality: RenderQuality) throws {
         self.context = context
         self.quality = quality
+        noise = try NoiseFields(context: context)
         scenePass = try ScenePass(context: context)
         particles = try ParticleSystem(context: context, capacity: quality.particleCount)
         postPass = try PostProcessPass(context: context, bloomSigma: quality.bloomSigma)
@@ -32,8 +34,9 @@ final class FrameRenderer {
                                          quality: quality,
                                          particleCount: particles.capacity)
 
-        particles.encodeSimulation(into: commandBuffer, uniforms: &uniforms)
-        scenePass.encode(into: commandBuffer, targets: targets, uniforms: &uniforms)
+        noise.encodeBakeIfNeeded(into: commandBuffer)   // first frame only
+        particles.encodeSimulation(into: commandBuffer, noise: noise, uniforms: &uniforms)
+        scenePass.encode(into: commandBuffer, targets: targets, noise: noise, uniforms: &uniforms)
         particles.encodeDraw(into: commandBuffer, targets: targets, uniforms: &uniforms)
         postPass.encode(into: commandBuffer, targets: targets, output: output, state: state)
     }

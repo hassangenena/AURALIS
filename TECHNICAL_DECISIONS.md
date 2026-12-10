@@ -49,3 +49,17 @@ Strict concurrency is on from day one. UI, window and rendering classes are `@Ma
 
 ## TD-011 Ray-march step budget and the near-miss rule
 A ray that runs out of steps while within 0.02 of the surface counts as a hit. Profiling showed the step limit isn't the cost driver: between 40 and 56 steps the time barely changed. Each distance evaluation is.
+
+## TD-012 Baked noise textures for ray-marching, analytic noise for normals
+- **Problem:** the noise-warped distance function, evaluated about 40 times per pixel, cost about 7.3 of 8.5 ms per frame.
+- **Options considered:**
+  - (a) Bake the noise into 3D textures.
+  - (b) Ray-march at a lower rate and reproject between frames.
+  - (c) Lower the render scale or frame rate.
+- **Choice:** (a), used in a hybrid way.
+  - Two tileable textures are baked once at startup: a 64³ warp field and a 128³ detail field, each 8 texels per noise cell.
+  - The ray-march loop, occlusion and particles sample the textures.
+  - Shading normals evaluate the same periodic noise analytically.
+- **Why the hybrid:** textures everywhere were 3× faster but showed faceting in the lighting. Hardware trilinear filtering is piecewise-linear with limited weight precision, and normals are derivatives of the distance function. Ray-marching only needs the distance value, where the interpolation error (about 0.006 world units) is invisible.
+- **Result:** 2.3× faster offscreen (8.5 → 3.6 ms) and about 1.9× faster live (13.5 → 7.0 ms), with no visible quality loss.
+- **Constraint:** the texture sizes in `NoiseFields.swift` must match the periods in `Shaders/NoiseFields.h`. The second fBm octave uses a swizzle instead of a rotation, because a rotation would break tiling.

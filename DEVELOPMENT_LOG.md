@@ -124,3 +124,44 @@ The cost is in each distance evaluation (noise-heavy) multiplied by the number o
    - a lower default render scale
 2. **No live desktop screenshot of milestone 2.2:** the chat window covered the desktop. The visuals were checked through offscreen renders of the same pipeline.
 3. Still to come in Phase 2: multiple structures (2.3), materials (2.4), atmosphere volume (2.5), composition rules (2.6).
+
+## 2026-12-10: Optimization, baked noise textures (TD-012)
+
+**Goal:** bring live GPU time under the Phase 2 target of about 10 ms before milestone 2.3 adds more geometry.
+
+### What was done
+- **Two tileable noise textures, computed once at startup on the GPU:**
+  - warp field: vector value noise, 64³ `rgba16Float`, 2 MB
+  - detail field: gradient noise, 128³ `r16Float`, 4 MB
+  - Both use periodic hashes, so they repeat seamlessly; the period is larger than the visible structure.
+- **The organism's distance function now has two modes of the same function:**
+  - **Fast:** texture lookups, used by the ray-march loop, occlusion and particles.
+  - **Precise:** analytic noise from the same periodic functions, used only for the shading normals (4 evaluations per lit pixel).
+
+### Iterations (offscreen, full GPU clock, 1080×675)
+
+| Variant | GPU / frame | Image |
+|---|---|---|
+| Before (all analytic) | 8.5 ms | clean |
+| All texture (marching and normals) | 2.8 ms | **visible faceting:** crosshatching and blocky highlights |
+| Analytic warp + texture detail | 5.0 ms | blocky highlights |
+| Texture warp + analytic detail | 5.6 ms | faint crosshatching up close |
+| **Textures for marching, analytic for normals (chosen)** | **3.6 ms** | clean, matches the original quality |
+
+Cause of the faceting: hardware trilinear filtering is piecewise-linear, and its weight precision is limited. Lighting depends on the slope of the surface, which exposes both.
+
+### Live result (desktop, Release, chat window partly covering the desktop in both runs)
+
+| | GPU / frame | GPU utilization | CPU | Memory |
+|---|---|---|---|---|
+| Before | ~13.5 ms | ~60% | ~6% | ~61 MB |
+| **After** | **~7.0 ms** | **~26%** | ~5–6% | ~64 MB |
+
+This is now under the Phase 2 target, and cheaper than the Phase 1 single-pass renderer (9.5 ms), even though it adds particles and bloom.
+
+### Tests: 23 of 23 pass
+New tests check that the noise bake runs, its values stay in range, and the textures tile seamlessly on all three axes (the step across the wrap boundary is comparable to an interior step).
+
+### Notes
+- The organism's exact shape changed slightly: the tileable noise gives a different but statistically equivalent pattern. Motion and character are unchanged.
+- A faint dark curve inside the body sometimes appears (seen at t=140). It was already present before this change. To look at in 2.4 (materials and lighting).

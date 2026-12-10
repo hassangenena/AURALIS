@@ -12,7 +12,7 @@ struct ScenePass {
             colorFormats: [RenderContext.hdrPixelFormat, RenderContext.depthPixelFormat])
     }
 
-    func encode(into commandBuffer: MTLCommandBuffer, targets: SceneTargets, uniforms: inout FrameUniforms) {
+    func encode(into commandBuffer: MTLCommandBuffer, targets: SceneTargets, noise: NoiseFields, uniforms: inout FrameUniforms) {
         let pass = MTLRenderPassDescriptor()
         // The full-screen triangle writes every pixel of both targets: no clear needed.
         pass.colorAttachments[0].texture = targets.hdrColor
@@ -26,6 +26,8 @@ struct ScenePass {
         encoder.label = "Scene"
         encoder.setRenderPipelineState(pipeline)
         encoder.setFragmentBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 0)
+        encoder.setFragmentTexture(noise.warpField, index: 0)
+        encoder.setFragmentTexture(noise.detailField, index: 1)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
     }

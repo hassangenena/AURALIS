@@ -62,6 +62,8 @@ static float3 auralis_curlNoise(float3 p) {
 
 kernel void auralis_particleUpdate(device Particle* particles [[buffer(0)]],
                                    constant FrameUniforms& u [[buffer(1)]],
+                                   texture3d<half> warpField [[texture(0)]],
+                                   texture3d<half> detailField [[texture(1)]],
                                    uint index [[thread_position_in_grid]]) {
     if (index >= uint(u.particleCount)) { return; }
     float dt = u.deltaTime;
@@ -80,9 +82,9 @@ kernel void auralis_particleUpdate(device Particle* particles [[buffer(0)]],
     // 2. Organism interaction: push out of a soft boundary layer and swirl
     //    tangentially along the surface, so particles part around the body.
     const float kInfluence = 0.7f;
-    float distance = auralis_organismDistance(position, u);
+    float distance = auralis_organismDistance(position, u, warpField, detailField);
     if (distance < kInfluence) {
-        float3 normal = auralis_organismNormal(position, u);
+        float3 normal = auralis_organismNormalFast(position, u, warpField, detailField);
         float strength = (kInfluence - distance) / kInfluence;
         desired += normal * strength * 0.6f;
         float3 tangent = normalize(cross(normal, float3(0.3f, 1.0f, 0.2f)) + 1e-4f);
