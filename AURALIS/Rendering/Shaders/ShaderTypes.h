@@ -41,7 +41,29 @@ typedef struct {
     float particleBrightness;
     /// Number of live particles in the buffer.
     int particleCount;
+    /// Number of valid entries in the structure array (≤ kAuralisMaxStructures).
+    int structureCount;
 } FrameUniforms;
+
+/// Upper bound on simultaneously drawn structures (WorldGenerator slots).
+#define kAuralisMaxStructures 8
+
+/// One organic structure in the world, laid out on the CPU by WorldGenerator.
+/// The organism SDF is evaluated in the structure's local frame:
+/// local = (world - center) / scale.
+typedef struct {
+    /// xyz = world-space centre, w = uniform scale (1 = the anchor organism).
+    simd_float4 centerScale;
+    /// x = presence 0…1 (emergence / dissolution),
+    /// y = per-structure seed offset (0 for the anchor),
+    /// z = surface-detail amount,
+    /// w = the structure's own clock in seconds (world time + phase).
+    simd_float4 parameters;
+    /// The four lobes in local units: xyz = centre, w = radius. Computed on the
+    /// CPU once per frame (TD-013): they depend only on time, and evaluating
+    /// their 16 sines per raymarch step doubled the scene cost.
+    simd_float4 lobes[4];
+} StructureData;
 
 /// One GPU particle. Two float4s keep the layout trivially portable.
 typedef struct {

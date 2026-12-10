@@ -123,7 +123,7 @@ The cost is in each distance evaluation (noise-heavy) multiplied by the number o
    - adaptive frame rate or render scale
    - a lower default render scale
 2. **No live desktop screenshot of milestone 2.2:** the chat window covered the desktop. The visuals were checked through offscreen renders of the same pipeline.
-3. Still to come in Phase 2: multiple structures (2.3), materials (2.4), atmosphere volume (2.5), composition rules (2.6).
+3. Still to come in Phase 2: multiple structures (2.3, done below), materials (2.4), atmosphere volume (2.5), composition rules (2.6).
 
 ## 2026-12-10: Optimization, baked noise textures (TD-012)
 
@@ -165,3 +165,65 @@ New tests check that the noise bake runs, its values stay in range, and the text
 ### Notes
 - The organism's exact shape changed slightly: the tileable noise gives a different but statistically equivalent pattern. Motion and character are unchanged.
 - A faint dark curve inside the body sometimes appears (seen at t=140). It was already present before this change. To look at in 2.4 (materials and lighting).
+
+## 2026-12-10: Milestone 2.3, environment composition (TD-013)
+
+### What was done
+- **`WorldGenerator` (Engine):** lays out up to 7 structures as a pure function of seed and time.
+
+  | Layer | Slots | Distance from origin | Scale | Life cycle |
+  |---|---|---|---|---|
+  | Anchor | 1 | 0 | 1 | permanent |
+  | Satellites | 2 | 3.4–3.8, off the camera's elevation band | 0.22–0.30 | 260 / 335 s |
+  | Middle | 2 | 9–11.5 | 0.70–0.95 | 310 / 395 s |
+  | Distant | 2 | 21.5–27 | 1.6–2.2 | 430 / 530 s |
+
+  - Slots emerge over about 40–80 s, live, dissolve, and then reappear elsewhere.
+  - Each structure has its own seed (shape), clock phase (motion), lobe spread and detail level; distant forms get less surface detail.
+- **Scene shader:**
+  - The organism distance function now works on any placed and scaled structure; the anchor renders as before.
+  - Structures are marched front to back inside their own bounding spheres, stopping at the first hit.
+  - Halos are measured in each structure's local units and fade with atmosphere.
+  - The normal step widens with distance, so far surfaces don't alias.
+  - Fog density lowered from 0.12 to 0.065, so the distant layers read as dim silhouettes rather than vanishing. The anchor is slightly crisper as a result.
+- **Particles:** they flow around every structure within reach, not just the anchor.
+
+### Problems found and fixed during the milestone (measured against the previous commit, back to back)
+1. **The first version cost ~7 ms offscreen even with only the anchor, against 3.6 ms before.**
+   - A per-pixel insertion sort was removed and replaced by a CPU sort: no improvement on its own.
+   - The real cause, confirmed by an experiment: the per-structure clock phase made the lobe orbits (16 sines) non-uniform, so they were re-evaluated at every ray step. Forcing a shared clock brought it back to 3.7 ms.
+   - Fix: lobe positions computed on the CPU per frame. Anchor-only cost now matches the previous build within noise.
+2. **A test showed lobe spread up to 1.15 pushes lobes to 3.36 units, beyond the bounding radius of 3,** which would clip surfaces flat. Spread is now capped at 1.
+3. **A test showed the middle and distant layers' bounding spheres could intersect.** The layers are now separated by distance.
+
+### Measurements (1080×675)
+
+| | Offscreen (full clock) | Live GPU | GPU utilization | CPU | Memory |
+|---|---|---|---|---|---|
+| Before 2.3 (anchor only) | 3.4–3.8 ms | ~7.0 ms | ~26% | ~5–6% | ~64 MB |
+| **2.3 (full world)** | **4.4 ms median, up to ~5.7 ms** with structures overlapping on screen | **7.5–8.4 ms** | **~30%** | ~6% | ~65 MB |
+
+Still within the ~10 ms Phase 2 budget. The live run used a random session seed, so its structures differ from the offscreen ones.
+
+### Tests: 32 of 32 pass (9 new)
+- **Generator:**
+  - the anchor is always present and first;
+  - the layout is deterministic;
+  - the life-cycle curve is correct;
+  - nothing pops in, vanishes, or jumps: checked every 0.25 s over 2400 s for 6 seeds;
+  - no structure's bounds reach the camera, and no two non-anchor structures overlap: checked every 1.5 s over 3000 s for 6 seeds.
+- **Rendering:**
+  - a structure at presence 0 leaves the frame bit-identical;
+  - a present structure changes a plausible number of pixels;
+  - structures are sorted near to far;
+  - the lobe extent stays inside the bounding radius.
+
+### Visual check (offscreen renders)
+Up to four depth planes appear at once: anchor, satellites, a mid-distance form behind or beside it, and distant silhouettes in the haze. Satellites condense as small beads and grow into lobed forms.
+
+### Known issues and limits
+- **Not yet watched live over a full life cycle** (minutes) on the real desktop. The live check covered performance only.
+- Structures often sit near the frame edges, where desktop icons are. Composition rules come in 2.6.
+- Every structure uses the same material. Per-structure materials come in 2.4.
+- In rare alignments the domain warp could push the anchor's surface slightly past its bounding radius. This predates 2.3 and hasn't been observed.
+- The faint dark curve inside the body (noted earlier) remains, for 2.4.

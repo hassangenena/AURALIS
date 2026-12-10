@@ -15,8 +15,10 @@ struct MetalPipelineTests {
     // MARK: Layout guards (must match the MSL layout of ShaderTypes.h)
 
     @Test func frameUniformsLayoutMatchesMetal() {
-        // 64 (matrix) + 64 (4 × float3) + 8 (float2) + 40 (10 scalars) = 176, already 16-aligned.
-        #expect(MemoryLayout<FrameUniforms>.stride == 176)
+        // 64 (matrix) + 64 (4 × float3) + 8 (float2) + 44 (11 scalars) = 180, padded to 16 → 192.
+        #expect(MemoryLayout<FrameUniforms>.stride == 192)
+        // Six float4s; the scene and particle passes upload arrays of these.
+        #expect(MemoryLayout<StructureData>.stride == 96)
         #expect(MemoryLayout<FrameUniforms>.alignment == 16)
     }
 
@@ -96,14 +98,72 @@ struct MetalPipelineTests {
         #expect(moved > final.count * 9 / 10, "only \(moved) of \(final.count) particles moved")
     }
 
+    // MARK: Multiple structures (milestone 2.3)
+
+    /// A structure in front of the anchor, right of centre, as seen by the
+    /// camera at t = 0 (which sits at about (0, 0.9, 5.3) looking at the origin).
+    private func visibleSatellite(presence: Float) -> StructureState {
+        StructureState(layer: .satellite, slot: 1, center: SIMD3(1.6, 0.5, 2.0), scale: 0.4,
+                       presence: presence, seed: 11, detail: 1, lobeSpread: 1)
+    }
+
+    @Test func structureAtZeroPresenceIsInvisible() throws {
+        // Particles off: they would react to the extra structure's field.
+        let anchorOnly = try render(worldTime: 0, structures: [.anchor], particleBrightness: 0)
+        let withHidden = try render(worldTime: 0, structures: [.anchor, visibleSatellite(presence: 0)],
+                                    particleBrightness: 0)
+        #expect(anchorOnly == withHidden, "a structure at presence 0 must leave no trace")
+    }
+
+    @Test func presentStructureAppearsInFrame() throws {
+        let anchorOnly = try render(worldTime: 0, structures: [.anchor], particleBrightness: 0)
+        let withSatellite = try render(worldTime: 0, structures: [.anchor, visibleSatellite(presence: 1)],
+                                       particleBrightness: 0)
+        var changed = 0
+        for i in stride(from: 0, to: anchorOnly.count, by: 4)
+        where abs(Int(anchorOnly[i]) - Int(withSatellite[i])) + abs(Int(anchorOnly[i + 1]) - Int(withSatellite[i + 1])) > 12 {
+            changed += 1
+        }
+        // The satellite covers a few percent of the 160×100 frame.
+        #expect(changed > 100, "only \(changed) pixels changed")
+        #expect(changed < Self.width * Self.height / 3, "\(changed) pixels changed: far too many")
+    }
+
+    @Test func structuresAreSortedNearToFar() {
+        let camera = SIMD3<Float>(0, 0, 10)
+        let near = StructureState(layer: .middle, slot: 3, center: SIMD3(0, 0, 7), scale: 0.5,
+                                  presence: 1, seed: 1, detail: 1, lobeSpread: 1)
+        let far = StructureState(layer: .distant, slot: 5, center: SIMD3(0, 0, -20), scale: 2,
+                                 presence: 1, seed: 2, detail: 1, lobeSpread: 1)
+        let sorted = FrameRenderer.sortedNearToFar([far, .anchor, near], from: camera)
+        #expect(sorted.map(\.slot) == [3, 0, 5])
+    }
+
+    @Test func lobesStayInsideTheBoundingRadius() {
+        // At the maximum spread (1, the anchor's) the lobe spheres reach at most
+        // ~2.99 local units, inside kOrganismBoundingRadius (3). The domain warp
+        // can still push a surface slightly beyond in rare alignments (known
+        // issue, unchanged since Phase 1).
+        var extent: Float = 0
+        for step in 0..<20_000 {
+            for lobe in FrameRenderer.organismLobes(time: Double(step) * 0.37, spread: 1) {
+                extent = max(extent, simd_length(SIMD3(lobe.x, lobe.y, lobe.z)) + lobe.w)
+            }
+        }
+        #expect(extent <= 3.0, "lobes reach \(extent)")
+    }
+
     // MARK: Helpers
 
-    private func render(worldTime: Double) throws -> [UInt8] {
+    private func render(worldTime: Double, structures: [StructureState]? = nil,
+                        particleBrightness: Float = 1) throws -> [UInt8] {
         let context = try RenderContext()
         let renderer = try FrameRenderer(context: context, quality: .standard)
         var state = EnvironmentState()
         state.worldTime = worldTime
         state.seed = 3.7
+        state.particleBrightness = particleBrightness
+        if let structures { state.structures = structures }
         state.camera = AutonomousCameraRig().camera(at: worldTime)
 
         let texture = try makeOutputTexture(context)

@@ -10,6 +10,7 @@
  Rendering (Metal)     MetalRenderer (MTKViewDelegate) ── AuralisMetalView ── FrameRenderer
                           │ steps            │ encodes
  Engine                WorldSimulation    ScenePass · ParticleSystem · PostProcessPass ── RenderContext
+                          │ uses WorldGenerator
                           │ produces          ▲
                        EnvironmentState ──────┘
  GPU                   Organic · Particles · Post · Fullscreen .metal (+ Organism.h, Noise.h, Common.h, ShaderTypes.h)
@@ -24,16 +25,16 @@ Rules:
 ## Per-frame flow (30 FPS)
 
 1. `MTKView`'s display link calls `MetalRenderer.draw(in:)` on the main thread.
-2. `WorldSimulation.advance(to:)` turns the time since the last frame into world time and a time step. Gaps longer than 1/15 s are clamped. It also updates the camera.
-3. `FrameRenderer.encodeFrame` builds `FrameUniforms` (176 bytes, sent with `setBytes`) and encodes:
+2. `WorldSimulation.advance(to:)` turns the time since the last frame into world time and a time step. Gaps longer than 1/15 s are clamped. It also updates the camera, and asks `WorldGenerator` which structures exist at that time (a pure function of seed and time, TD-013).
+3. `FrameRenderer.encodeFrame` builds `FrameUniforms` (192 bytes) and the structure array (8 × 96 bytes, structures sorted near to far, lobe positions precomputed), both sent with `setBytes`, and encodes:
    - `ParticleSystem.encodeSimulation`: compute; initialises particles on the first frame, then updates them. The buffer is GPU-only.
-   - `ScenePass`: full-screen ray-march writing HDR colour (`rgba16Float`) and depth (`r32Float`, distance along the ray).
+   - `ScenePass`: full-screen ray-march of every structure whose bounding sphere the ray crosses, stopping at the nearest surface, writing HDR colour (`rgba16Float`) and depth (`r32Float`, distance along the ray).
    - `ParticleSystem.encodeDraw`: point sprites added onto the HDR target, faded by comparing their depth with the scene depth.
    - `PostProcessPass`: bright-pass at quarter resolution, `MPSImageGaussianBlur`, then the composite (exposure, vignette, ACES tone mapping, dithering) into the drawable.
 4. The command buffer's completion handler records GPU time into `PerformanceMonitor`.
 
-The intermediate targets (`SceneTargets`) are created once per drawable size. Nothing is allocated per frame.
-The organism's distance function lives in `Shaders/Organism.h`, so the ray-marcher and the particle simulation use the same surface. It has a fast mode (baked noise textures from `NoiseFields`, baked on the first frame) and a precise mode (analytic noise) used only for shading normals (TD-012).
+The intermediate targets (`SceneTargets`) are created once per drawable size. No GPU resources are allocated per frame; the CPU builds a few small arrays (at most 8 structures) per frame.
+The organism's distance function lives in `Shaders/Organism.h`, so the ray-marcher and the particle simulation use the same surface. Every structure is the same organism evaluated in its own local frame (position, scale, seed, clock phase, presence). It has a fast mode (baked noise textures from `NoiseFields`, baked on the first frame) and a precise mode (analytic noise) used only for shading normals (TD-012).
 
 ## When rendering runs
 

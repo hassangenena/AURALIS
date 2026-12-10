@@ -34,9 +34,13 @@ final class FrameRenderer {
                                          quality: quality,
                                          particleCount: particles.capacity)
 
+        let ordered = Self.sortedNearToFar(state.structures, from: state.camera.position)
+        var structures = Self.makeStructureData(ordered, worldTime: state.worldTime)
+        uniforms.structureCount = Int32(min(ordered.count, Self.maxStructures))
+
         noise.encodeBakeIfNeeded(into: commandBuffer)   // first frame only
-        particles.encodeSimulation(into: commandBuffer, noise: noise, uniforms: &uniforms)
-        scenePass.encode(into: commandBuffer, targets: targets, noise: noise, uniforms: &uniforms)
+        particles.encodeSimulation(into: commandBuffer, noise: noise, structures: &structures, uniforms: &uniforms)
+        scenePass.encode(into: commandBuffer, targets: targets, noise: noise, structures: &structures, uniforms: &uniforms)
         particles.encodeDraw(into: commandBuffer, targets: targets, uniforms: &uniforms)
         postPass.encode(into: commandBuffer, targets: targets, output: output, state: state)
     }
@@ -46,6 +50,49 @@ final class FrameRenderer {
         let fresh = try SceneTargets(device: context.device, width: width, height: height)
         targets = fresh
         return fresh
+    }
+
+    /// Matches kAuralisMaxStructures in ShaderTypes.h.
+    static let maxStructures = Int(kAuralisMaxStructures)
+
+    /// Orders structures by the near edge of their bounding sphere, so the
+    /// scene shader meets the frontmost surface first and can skip the rest.
+    static func sortedNearToFar(_ structures: [StructureState], from camera: SIMD3<Float>) -> [StructureState] {
+        structures.sorted {
+            simd_distance($0.center, camera) - $0.boundingRadius < simd_distance($1.center, camera) - $1.boundingRadius
+        }
+    }
+
+    /// GPU layout of the world's structures, always `maxStructures` entries
+    /// (a fixed-size upload; unused entries are zero and never read).
+    static func makeStructureData(_ structures: [StructureState], worldTime: Double) -> [StructureData] {
+        var data = [StructureData](repeating: StructureData(), count: maxStructures)
+        for (index, structure) in structures.prefix(maxStructures).enumerated() {
+            // Each structure runs on its own clock phase so forms never move in sync.
+            let clock = worldTime + Double(structure.seed) * 13
+            let lobes = organismLobes(time: clock, spread: structure.lobeSpread)
+            data[index] = StructureData(
+                centerScale: SIMD4(structure.center, structure.scale),
+                parameters: SIMD4(structure.presence, structure.seed, structure.detail, Float(clock)),
+                lobes: (lobes[0], lobes[1], lobes[2], lobes[3]))
+        }
+        return data
+    }
+
+    /// The organism's four lobes at `time`, in local units: xyz = centre,
+    /// w = radius. Slow orbits with mutually incommensurate rates, so the body
+    /// never visibly repeats. Used by the SDF in Shaders/Organism.h.
+    static func organismLobes(time: Double, spread: Float) -> [SIMD4<Float>] {
+        (0..<4).map { i in
+            let fi = Double(i)
+            let rate = 0.11 + 0.037 * fi
+            let center = SIMD3<Float>(Float(sin(time * rate + fi * 1.7)),
+                                      Float(cos(time * rate * 1.31 + fi * 2.3) * 0.8),
+                                      Float(sin(time * rate * 0.77 + fi * 4.1)))
+                * Float(1 + 0.18 * fi) * spread
+            let radius = Float(0.62 - 0.07 * fi + 0.08 * sin(time * 0.21 + fi))
+            return SIMD4(center, radius)
+        }
     }
 
     /// Builds the GPU constants for one frame.
@@ -74,7 +121,8 @@ final class FrameRenderer {
             deltaTime: Float(state.deltaTime),
             particleFlow: state.particleFlow,
             particleBrightness: state.particleBrightness,
-            particleCount: Int32(particleCount)
+            particleCount: Int32(particleCount),
+            structureCount: 0
         )
     }
 }

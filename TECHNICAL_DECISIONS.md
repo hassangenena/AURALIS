@@ -63,3 +63,20 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 - **Why the hybrid:** textures everywhere were 3× faster but showed faceting in the lighting. Hardware trilinear filtering is piecewise-linear with limited weight precision, and normals are derivatives of the distance function. Ray-marching only needs the distance value, where the interpolation error (about 0.006 world units) is invisible.
 - **Result:** 2.3× faster offscreen (8.5 → 3.6 ms) and about 1.9× faster live (13.5 → 7.0 ms), with no visible quality loss.
 - **Constraint:** the texture sizes in `NoiseFields.swift` must match the periods in `Shaders/NoiseFields.h`. The second fBm octave uses a swizzle instead of a rotation, because a rotation would break tiling.
+
+## TD-013 World composition: CPU-laid-out structures, each marched in its own bounds
+- **Problem:** milestone 2.3 needs several structures at different depths without blowing the ~10 ms GPU budget.
+- **Options considered:**
+  - (a) One combined distance field (union of all structures), marched once.
+  - (b) One bounding sphere per structure; each ray marches only the structures it crosses, nearest first, and stops at the first hit.
+  - (c) Distant structures as pre-rendered impostors.
+- **Choice:** (b). With (a), every step pays for every structure, even empty sky. (c) adds a pass and contradicts "no pre-rendered loops". With (b), a pixel only pays for the structures it actually crosses.
+- **Layout (`WorldGenerator`):** stateless, a pure function of `(seed, time)`. 7 slots: the permanent anchor, 2 satellites, 2 middle forms and 2 distant forms.
+  - Each non-anchor slot cycles: emerge (15%), fully formed, dissolve (15%), absent (10%).
+  - A new placement is drawn only while the slot is absent, so nothing pops or jumps.
+  - Layers are separated by distance so bounding spheres never overlap, and they stay clear of the camera orbit. Both rules are tested over long time spans and several seeds.
+- **Emergence:** presence shifts the distance field (`kPresenceShift`), so a form condenses from its deepest point and dissolves back into it, rather than fading as a transparent ghost.
+- **Two performance lessons, both measured against the previous build:**
+  - A per-pixel sort of the structures (small dynamically indexed arrays) about doubled the scene cost even with one structure. The CPU now sorts structures near to far once per frame; the nearest-hit test keeps the result correct in any order.
+  - Giving each structure its own clock phase stopped the compiler from computing the lobe orbits (16 sines) once per pixel; it then evaluated them at every step, doubling the cost again. Lobe positions are now computed on the CPU once per frame (`FrameRenderer.organismLobes`) and uploaded with each structure.
+- **Constraint:** lobe spread is capped at 1. At 1 the lobes already reach about 2.99 local units, against a bounding radius of 3.

@@ -25,6 +25,8 @@ struct EnvironmentState: Equatable, Sendable {
 
     /// Strength of the organic surface deformation (0 = smooth blob).
     var deformationAmount: Float = 1
+    /// Structures currently in the world (anchor first), from WorldGenerator.
+    var structures: [StructureState] = [StructureState.anchor]
 
     // MARK: Particles
 

@@ -1,4 +1,4 @@
-// Scene pass: raymarches the organism into an HDR colour target plus a
+// Scene pass: raymarches the world's structures into an HDR colour target plus a
 // linear-depth target (distance along the view ray). Tone mapping, bloom and
 // dithering happen later in Post.metal; particles read the depth target to
 // fade where they pass behind the body.
@@ -18,10 +18,11 @@ struct SceneFragmentOut {
     float depth [[color(1)]];   // distance from camera along the ray (r32Float)
 };
 
-/// Ray / origin-centred sphere intersection. Returns (tNear, tFar); tNear > tFar on miss.
-static float2 intersectBoundingSphere(float3 origin, float3 direction, float radius) {
-    float b = dot(origin, direction);
-    float c = dot(origin, origin) - radius * radius;
+/// Ray / sphere intersection. Returns (tNear, tFar); tNear > tFar on miss.
+static float2 intersectSphere(float3 origin, float3 direction, float3 center, float radius) {
+    float3 offset = origin - center;
+    float b = dot(offset, direction);
+    float c = dot(offset, offset) - radius * radius;
     float h = b * b - c;
     if (h < 0.0f) { return float2(1.0f, -1.0f); }
     h = sqrt(h);
@@ -40,8 +41,15 @@ static float3 backgroundColor(float3 direction, constant FrameUniforms& u) {
     return color;
 }
 
-static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float travelled, constant FrameUniforms& u,
-                           texture3d<half> warpField, texture3d<half> detailField) {
+/// Fraction of a surface's light replaced by atmosphere at distance `travelled`.
+/// Gentle near the anchor, strong for the far layers: this is what separates
+/// the depth planes (aerial perspective).
+static float atmosphereFog(float travelled) {
+    return 1.0f - exp(-max(travelled - 3.0f, 0.0f) * 0.065f);
+}
+
+static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float travelled, StructureData structure,
+                           constant FrameUniforms& u, texture3d<half> warpField, texture3d<half> detailField) {
     const float3 keyDirection = normalize(float3(0.55f, 0.75f, 0.35f));
     const float3 keyColor = float3(1.00f, 0.92f, 0.85f);
     const float3 fillColor = float3(0.18f, 0.30f, 0.55f);
@@ -55,7 +63,9 @@ static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float trave
     float diffuse = saturate((dot(n, keyDirection) + wrap) / (1.0f + wrap));
 
     // Thin-film-like iridescence: hue depends on view angle and drifts slowly.
-    float filmPhase = facing * 0.9f + 0.12f * auralis_gradientNoise(p * 1.3f + u.seed) + u.time * 0.006f;
+    float3 local = (p - structure.centerScale.xyz) / structure.centerScale.w;
+    float filmPhase = facing * 0.9f + 0.12f * auralis_gradientNoise(local * 1.3f + u.seed + structure.parameters.y)
+                    + u.time * 0.006f;
     float3 iridescent = auralis_palette(filmPhase,
                                         float3(0.50f, 0.50f, 0.55f),
                                         float3(0.45f, 0.40f, 0.45f),
@@ -76,16 +86,20 @@ static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float trave
     color += float3(0.30f, 0.55f, 0.65f) * transmission * 0.35f;
 
     // One-sample ambient occlusion along the normal darkens creases between lobes.
-    float occlusion = saturate(auralis_organismDistance(p + n * 0.18f, u, warpField, detailField) / 0.18f);
+    float aoReach = 0.18f * structure.centerScale.w;
+    float occlusion = saturate(auralis_structureDistance(p + n * aoReach, structure, u, warpField, detailField) / aoReach);
     color *= 0.55f + 0.45f * occlusion;
 
     // Depth fog keeps the body embedded in the atmosphere.
-    float fog = 1.0f - exp(-max(travelled - 3.0f, 0.0f) * 0.12f);
-    return mix(color, backgroundColor(-viewDirection, u), fog);
+    return mix(color, backgroundColor(-viewDirection, u), atmosphereFog(travelled));
 }
+
+/// Halo light picked up by a ray that passes near (but misses) a structure.
+constant float3 kHaloColor = float3(0.020f, 0.045f, 0.080f);
 
 fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_in]],
                                                 constant FrameUniforms& u [[buffer(0)]],
+                                                constant StructureData* structures [[buffer(1)]],
                                                 texture3d<half> warpField [[texture(0)]],
                                                 texture3d<half> detailField [[texture(1)]]) {
     float3 rayOrigin = u.cameraPosition;
@@ -93,47 +107,75 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
                                     in.ndc.x * u.aspect * u.tanHalfFov * u.cameraRight +
                                     in.ndc.y * u.tanHalfFov * u.cameraUp);
 
-    float3 color = backgroundColor(rayDirection, u);
-    float depth = kFarDepth;
+    // Structures arrive sorted near → far by the CPU (FrameRenderer), so
+    // the first surface found is almost always the visible one and later
+    // structures are skipped by their bounds alone. The nearest-hit test below
+    // keeps the result correct in any order; the sort only saves work. (A
+    // per-pixel sort was tried: its dynamically indexed arrays spilled out of
+    // registers and doubled the cost even with one structure.)
+    float3 halo = 0.0f;           // glow from structures the ray passes in front of
+    float hitDistance = kFarDepth;
+    int hitStructure = -1;
 
-    float2 bounds = intersectBoundingSphere(rayOrigin, rayDirection, kOrganismBoundingRadius);
-    if (bounds.x < bounds.y && bounds.y > 0.0f) {
+    int count = min(u.structureCount, kAuralisMaxStructures);
+    for (int i = 0; i < count; ++i) {
+        StructureData s = structures[i];
+        float radius = auralis_structureBoundingRadius(s);
+        float2 bounds = intersectSphere(rayOrigin, rayDirection, s.centerScale.xyz, radius);
+        // Skip structures the ray misses, or that lie behind the surface found so far.
+        if (bounds.x >= bounds.y || bounds.y <= 0.0f || bounds.x >= hitDistance) { continue; }
+
+        float scale = s.centerScale.w;
         float travelled = max(bounds.x, 0.0f);
+        float end = min(bounds.y, hitDistance);
         bool hit = false;
-        // Glow is INTEGRATED along the ray (density × step length) rather than
-        // taken from the single closest sample. The old min-distance estimate
-        // changed in steps as the march sampled different points, which showed
-        // as concentric ripple lines in the halo (Phase 1 known issue #2).
+        // Glow is INTEGRATED along the ray (density × step length), measured
+        // in the structure's local units so every structure gets the same halo
+        // shape regardless of size (Phase 1 known issue #2: ripple lines).
         float glow = 0.0f;
         float lastDistance = 1e5f;
-        for (int step = 0; step < u.maxSteps && travelled < bounds.y; ++step) {
+        for (int step = 0; step < u.maxSteps && travelled < end; ++step) {
             float3 p = rayOrigin + rayDirection * travelled;
-            float distance = auralis_organismDistance(p, u, warpField, detailField);
+            float distance = auralis_structureDistance(p, s, u, warpField, detailField);
             lastDistance = distance;
             if (distance < 0.0012f * travelled) { hit = true; break; }
             float stepLength = distance * 0.72f;  // under-step: SDF is not exactly Lipschitz
-            glow += exp(-max(distance, 0.0f) * 4.0f) * min(stepLength, 0.25f);
+            glow += exp(-max(distance / scale, 0.0f) * 4.0f) * min(stepLength / scale, 0.25f);
             travelled += stepLength;
         }
         // Grazing rays creep along the silhouette in many tiny steps and can
         // exhaust the step budget just short of the surface. Treating those
         // near-misses as hits removes the dark "crack" lines they would leave.
-        if (!hit && lastDistance < 0.02f && travelled < bounds.y) { hit = true; }
+        if (!hit && lastDistance < 0.02f * scale && travelled < end) { hit = true; }
         if (hit) {
-            float3 p = rayOrigin + rayDirection * travelled;
-            color = shadeSurface(p, auralis_organismNormal(p, u, warpField, detailField), -rayDirection, travelled, u,
-                                 warpField, detailField);
-            depth = travelled;
+            hitDistance = travelled;
+            hitStructure = i;
         } else {
-            // Fade the halo out toward the bounding sphere's silhouette so its edge never shows.
-            float rayToCenter = length(cross(rayOrigin, rayDirection));
-            float edgeFade = 1.0f - smoothstep(kOrganismBoundingRadius * 0.55f, kOrganismBoundingRadius * 0.95f, rayToCenter);
-            color += float3(0.020f, 0.045f, 0.080f) * glow * edgeFade;
+            // Fade the halo toward the bounding sphere's silhouette so its edge
+            // never shows, and into the atmosphere with distance.
+            float rayToCenter = length(cross(rayOrigin - s.centerScale.xyz, rayDirection));
+            float edgeFade = 1.0f - smoothstep(radius * 0.55f, radius * 0.95f, rayToCenter);
+            float centerDistance = max(dot(s.centerScale.xyz - rayOrigin, rayDirection), 0.0f);
+            halo += kHaloColor * glow * edgeFade * s.parameters.x * (1.0f - atmosphereFog(centerDistance));
         }
     }
 
+    float3 color;
+    if (hitStructure >= 0) {
+        StructureData s = structures[hitStructure];
+        float3 p = rayOrigin + rayDirection * hitDistance;
+        // Widen the normal's finite-difference step with distance (≈ pixel
+        // footprint) so far surfaces do not alias.
+        float normalStep = max(0.0025f, 0.0006f * hitDistance);
+        float3 n = auralis_structureNormal(p, normalStep, s, u, warpField, detailField);
+        color = shadeSurface(p, n, -rayDirection, hitDistance, s, u, warpField, detailField);
+    } else {
+        color = backgroundColor(rayDirection, u);
+    }
+    color += halo;
+
     SceneFragmentOut out;
     out.color = half4(half3(color), 1.0h);
-    out.depth = depth;
+    out.depth = hitDistance;
     return out;
 }

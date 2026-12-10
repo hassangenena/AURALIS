@@ -36,11 +36,13 @@ final class ParticleSystem {
     func reset() { needsInitialization = true }
 
     /// Advances the simulation (initialising it first if needed).
-    func encodeSimulation(into commandBuffer: MTLCommandBuffer, noise: NoiseFields, uniforms: inout FrameUniforms) {
+    func encodeSimulation(into commandBuffer: MTLCommandBuffer, noise: NoiseFields,
+                          structures: inout [StructureData], uniforms: inout FrameUniforms) {
         guard let encoder = commandBuffer.makeComputeCommandEncoder() else { return }
         encoder.label = "Particle simulation"
         encoder.setBuffer(particleBuffer, offset: 0, index: 0)
         encoder.setBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+        encoder.setBytes(&structures, length: MemoryLayout<StructureData>.stride * structures.count, index: 2)
         encoder.setTexture(noise.warpField, index: 0)
         encoder.setTexture(noise.detailField, index: 1)
         if needsInitialization {

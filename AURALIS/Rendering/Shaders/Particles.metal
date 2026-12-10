@@ -62,6 +62,7 @@ static float3 auralis_curlNoise(float3 p) {
 
 kernel void auralis_particleUpdate(device Particle* particles [[buffer(0)]],
                                    constant FrameUniforms& u [[buffer(1)]],
+                                   constant StructureData* structures [[buffer(2)]],
                                    texture3d<half> warpField [[texture(0)]],
                                    texture3d<half> detailField [[texture(1)]],
                                    uint index [[thread_position_in_grid]]) {
@@ -79,16 +80,25 @@ kernel void auralis_particleUpdate(device Particle* particles [[buffer(0)]],
     float3 flowInput = position * 0.32f + float3(0.0f, -0.015f, 0.010f) * u.time + u.seed;
     float3 desired = auralis_curlNoise(flowInput) * 0.22f * u.particleFlow;
 
-    // 2. Organism interaction: push out of a soft boundary layer and swirl
-    //    tangentially along the surface, so particles part around the body.
+    // 2. Structure interaction: push out of a soft boundary layer and swirl
+    //    tangentially along the surface, so particles part around each body.
+    //    Only structures whose bounds reach the particle are evaluated.
     const float kInfluence = 0.7f;
-    float distance = auralis_organismDistance(position, u, warpField, detailField);
-    if (distance < kInfluence) {
-        float3 normal = auralis_organismNormalFast(position, u, warpField, detailField);
-        float strength = (kInfluence - distance) / kInfluence;
-        desired += normal * strength * 0.6f;
-        float3 tangent = normalize(cross(normal, float3(0.3f, 1.0f, 0.2f)) + 1e-4f);
-        desired += tangent * strength * 0.25f * u.particleFlow;
+    float distance = 1e5f;
+    int count = min(u.structureCount, kAuralisMaxStructures);
+    for (int i = 0; i < count; ++i) {
+        StructureData s = structures[i];
+        float reach = auralis_structureBoundingRadius(s) + kInfluence;
+        if (length_squared(position - s.centerScale.xyz) > reach * reach) { continue; }
+        float structureDistance = auralis_structureDistance(position, s, u, warpField, detailField);
+        distance = min(distance, structureDistance);
+        if (structureDistance < kInfluence) {
+            float3 normal = auralis_structureNormalFast(position, s, u, warpField, detailField);
+            float strength = (kInfluence - structureDistance) / kInfluence;
+            desired += normal * strength * 0.6f;
+            float3 tangent = normalize(cross(normal, float3(0.3f, 1.0f, 0.2f)) + 1e-4f);
+            desired += tangent * strength * 0.25f * u.particleFlow;
+        }
     }
 
     // 3. Gentle containment: drift back inward past the spawn shell.
