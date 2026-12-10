@@ -1,74 +1,114 @@
 import Testing
 import Metal
+import simd
 @testable import AURALIS
 
-/// Renders the real organic shader into an offscreen texture and inspects the
-/// pixels. This verifies shader compilation, pipeline creation, the Swift ↔
-/// Metal uniform layout, and that the scene is visible and animated.
+/// Renders complete frames (particles → scene → bloom → composite) into an
+/// offscreen texture and inspects the pixels. Verifies shader compilation,
+/// pipeline creation, Swift ↔ Metal struct layouts, and that the scene is
+/// visible, dark around the edges, animated and deterministic.
 @Suite(.serialized)
 struct MetalPipelineTests {
     private static let width = 160
     private static let height = 100
 
-    /// Must equal the MSL layout of FrameUniforms: 4 × float3 (16 B each),
-    /// float2 (8 B), 6 × 4-byte scalars, padded to 16-byte alignment = 96 B.
-    @Test func uniformLayoutMatchesMetal() {
-        #expect(MemoryLayout<FrameUniforms>.stride == 96)
+    // MARK: Layout guards (must match the MSL layout of ShaderTypes.h)
+
+    @Test func frameUniformsLayoutMatchesMetal() {
+        // 64 (matrix) + 64 (4 × float3) + 8 (float2) + 40 (10 scalars) = 176, already 16-aligned.
+        #expect(MemoryLayout<FrameUniforms>.stride == 176)
         #expect(MemoryLayout<FrameUniforms>.alignment == 16)
     }
 
-    @Test func contextBuildsPipeline() throws {
-        let context = try RenderContext()
-        #expect(context.organicPipeline.device === context.device)
+    @Test func particleLayoutMatchesMetal() {
+        #expect(MemoryLayout<Particle>.stride == 32)
+    }
+
+    @Test func postUniformsLayoutMatchesMetal() {
+        #expect(MemoryLayout<PostUniforms>.stride == 32)
+    }
+
+    // MARK: Pipeline
+
+    @Test func frameRendererBuildsAllPipelines() throws {
+        let renderer = try FrameRenderer(context: try RenderContext(), quality: .standard)
+        #expect(renderer.particles.capacity == RenderQuality.standard.particleCount)
     }
 
     @Test func rendersAVisibleOrganism() throws {
         let pixels = try render(worldTime: 12)
         let center = luminance(pixels, x: Self.width / 2, y: Self.height / 2)
-        let corner = luminance(pixels, x: 2, y: 2)
-        // The organism sits at the centre of frame and is lit; the corner is dark atmosphere.
-        #expect(center > corner + 10, "center \(center) should be clearly brighter than corner \(corner)")
-        #expect(corner < 40, "background should stay dark, got \(corner)")
+        // Average a 12×12 patch per corner: a single pixel may be covered by a
+        // particle, which is correct behaviour, not a bright background.
+        let patch = 12
+        let corners = [(0, 0), (Self.width - patch, 0), (0, Self.height - patch), (Self.width - patch, Self.height - patch)]
+            .map { averageLuminance(pixels, x0: $0.0, y0: $0.1, size: patch) }
+        let brightest = corners.max() ?? 0
+        // The organism sits at the centre of frame and is lit; corners are dark atmosphere.
+        #expect(center > brightest + 10, "center \(center) should be clearly brighter than corners \(corners)")
+        #expect(brightest < 30, "background corners should stay dark, got \(corners)")
     }
 
     @Test func outputChangesOverTime() throws {
         let early = try render(worldTime: 5)
         let later = try render(worldTime: 25)
         let changed = zip(early, later).filter { abs(Int($0) - Int($1)) > 2 }.count
-        // A meaningful share of pixels should differ: the world evolves on its own.
         #expect(changed > early.count / 50, "only \(changed) channel values changed")
     }
 
     @Test func identicalStateRendersIdentically() throws {
-        // Paused time must produce a stable image (no hidden time dependence).
+        // Same state + freshly initialised particles must give the same image.
         #expect(try render(worldTime: 9) == render(worldTime: 9))
+    }
+
+    // MARK: Particles
+
+    @Test func particlesStayFiniteBoundedAndMoving() throws {
+        let context = try RenderContext()
+        let renderer = try FrameRenderer(context: context, quality: .standard)
+        let output = try makeOutputTexture(context)
+        let initial = try readParticles(renderer, context)
+
+        // 10 seconds of simulated time at 30 FPS.
+        var state = EnvironmentState()
+        state.seed = 3.7
+        for frame in 0..<300 {
+            state.worldTime = Double(frame) / 30
+            state.deltaTime = frame == 0 ? 0 : 1.0 / 30
+            state.camera = AutonomousCameraRig().camera(at: state.worldTime)
+            let commandBuffer = try #require(context.commandQueue.makeCommandBuffer())
+            try renderer.encodeFrame(into: commandBuffer, state: state, output: output)
+            commandBuffer.commit()
+            commandBuffer.waitUntilCompleted()
+            #expect(commandBuffer.error == nil)
+        }
+        let final = try readParticles(renderer, context)
+
+        var moved = 0
+        for (before, after) in zip(initial, final) {
+            let position = SIMD3(after.positionLife.x, after.positionLife.y, after.positionLife.z)
+            #expect(position.x.isFinite && position.y.isFinite && position.z.isFinite)
+            #expect(simd_length(position) <= 6.01, "particle escaped to radius \(simd_length(position))")
+            let start = SIMD3(before.positionLife.x, before.positionLife.y, before.positionLife.z)
+            if simd_distance(start, position) > 0.05 { moved += 1 }
+        }
+        // Flow field must actually move (almost) everything.
+        #expect(moved > final.count * 9 / 10, "only \(moved) of \(final.count) particles moved")
     }
 
     // MARK: Helpers
 
     private func render(worldTime: Double) throws -> [UInt8] {
         let context = try RenderContext()
+        let renderer = try FrameRenderer(context: context, quality: .standard)
         var state = EnvironmentState()
         state.worldTime = worldTime
         state.seed = 3.7
         state.camera = AutonomousCameraRig().camera(at: worldTime)
 
-        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
-            pixelFormat: RenderContext.colorPixelFormat, width: Self.width, height: Self.height, mipmapped: false)
-        descriptor.usage = [.renderTarget]
-        descriptor.storageMode = .shared
-        let texture = try #require(context.device.makeTexture(descriptor: descriptor))
-
-        let pass = MTLRenderPassDescriptor()
-        pass.colorAttachments[0].texture = texture
-        pass.colorAttachments[0].loadAction = .dontCare
-        pass.colorAttachments[0].storeAction = .store
-
+        let texture = try makeOutputTexture(context)
         let commandBuffer = try #require(context.commandQueue.makeCommandBuffer())
-        let encoded = OrganicPass(context: context).encode(
-            into: commandBuffer, passDescriptor: pass, state: state,
-            targetSize: SIMD2(Float(Self.width), Float(Self.height)), quality: .standard)
-        #expect(encoded)
+        try renderer.encodeFrame(into: commandBuffer, state: state, output: texture)
         commandBuffer.commit()
         commandBuffer.waitUntilCompleted()
         #expect(commandBuffer.status == .completed)
@@ -78,6 +118,35 @@ struct MetalPipelineTests {
         texture.getBytes(&bytes, bytesPerRow: Self.width * 4,
                          from: MTLRegionMake2D(0, 0, Self.width, Self.height), mipmapLevel: 0)
         return bytes
+    }
+
+    private func makeOutputTexture(_ context: RenderContext) throws -> MTLTexture {
+        let descriptor = MTLTextureDescriptor.texture2DDescriptor(
+            pixelFormat: RenderContext.outputPixelFormat, width: Self.width, height: Self.height, mipmapped: false)
+        descriptor.usage = [.renderTarget]
+        descriptor.storageMode = .shared
+        return try #require(context.device.makeTexture(descriptor: descriptor))
+    }
+
+    /// Copies the GPU-private particle buffer into CPU-visible memory.
+    private func readParticles(_ renderer: FrameRenderer, _ context: RenderContext) throws -> [Particle] {
+        let source = renderer.particles.particleBuffer
+        let staging = try #require(context.device.makeBuffer(length: source.length, options: .storageModeShared))
+        let commandBuffer = try #require(context.commandQueue.makeCommandBuffer())
+        let blit = try #require(commandBuffer.makeBlitCommandEncoder())
+        blit.copy(from: source, sourceOffset: 0, to: staging, destinationOffset: 0, size: source.length)
+        blit.endEncoding()
+        commandBuffer.commit()
+        commandBuffer.waitUntilCompleted()
+        let count = renderer.particles.capacity
+        return Array(UnsafeBufferPointer(start: staging.contents().bindMemory(to: Particle.self, capacity: count),
+                                         count: count))
+    }
+
+    private func averageLuminance(_ pixels: [UInt8], x0: Int, y0: Int, size: Int) -> Int {
+        var sum = 0
+        for y in y0..<(y0 + size) { for x in x0..<(x0 + size) { sum += luminance(pixels, x: x, y: y) } }
+        return sum / (size * size)
     }
 
     /// Average of B, G, R for a BGRA8 pixel.

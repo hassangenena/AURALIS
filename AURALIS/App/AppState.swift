@@ -47,7 +47,7 @@ final class AppState {
         do {
             let context = try RenderContext()
             let monitor = PerformanceMonitor()
-            let renderer = MetalRenderer(context: context, simulation: WorldSimulation(), performance: monitor)
+            let renderer = try MetalRenderer(context: context, simulation: WorldSimulation(), performance: monitor)
             let manager = DesktopManager(renderer: renderer)
             manager.onRenderingActiveChanged = { [weak self] _ in self?.refreshStatus() }
             desktopManager = manager

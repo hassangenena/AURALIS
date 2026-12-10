@@ -8,7 +8,8 @@ enum RenderSetupError: Error, CustomStringConvertible {
     case commandQueueCreationFailed
     case shaderLibraryUnavailable(underlying: Error?)
     case shaderFunctionMissing(name: String)
-    case pipelineCreationFailed(underlying: Error)
+    case pipelineCreationFailed(label: String, underlying: Error)
+    case resourceAllocationFailed(String)
 
     var description: String {
         switch self {
@@ -16,25 +17,28 @@ enum RenderSetupError: Error, CustomStringConvertible {
         case .commandQueueCreationFailed: "Could not create a Metal command queue."
         case .shaderLibraryUnavailable(let error): "Shader library unavailable: \(error.map { "\($0)" } ?? "default.metallib missing")"
         case .shaderFunctionMissing(let name): "Shader function '\(name)' not found in the library."
-        case .pipelineCreationFailed(let error): "Render pipeline creation failed: \(error)"
+        case .pipelineCreationFailed(let label, let error): "Pipeline '\(label)' creation failed: \(error)"
+        case .resourceAllocationFailed(let what): "GPU allocation failed: \(what)"
         }
     }
 }
 
-/// Long-lived GPU objects shared by every view and render pass.
-///
-/// Creating pipelines is expensive (shader compilation), so this is built once
-/// at launch and reused for all displays.
+/// Long-lived GPU objects shared by every view and pass: device, queue and
+/// the compiled shader library, plus helpers to build pipelines from it.
 final class RenderContext: @unchecked Sendable {
-    // @unchecked: MTLDevice / MTLCommandQueue / pipeline states are documented
-    // as thread-safe, and every stored property is immutable after init.
+    // @unchecked: MTLDevice / MTLCommandQueue / MTLLibrary are documented as
+    // thread-safe, and every stored property is immutable after init.
 
-    /// The format all render targets use. sRGB so shaders can output linear light.
-    static let colorPixelFormat: MTLPixelFormat = .bgra8Unorm_srgb
+    /// Final output format. sRGB so shaders can output linear light.
+    static let outputPixelFormat: MTLPixelFormat = .bgra8Unorm_srgb
+    /// Intermediate scene radiance: half floats hold HDR highlights for bloom.
+    static let hdrPixelFormat: MTLPixelFormat = .rgba16Float
+    /// Scene depth: distance along the view ray.
+    static let depthPixelFormat: MTLPixelFormat = .r32Float
 
     let device: MTLDevice
     let commandQueue: MTLCommandQueue
-    let organicPipeline: MTLRenderPipelineState
+    let library: MTLLibrary
 
     private static let logger = Logger(subsystem: "local.auralis.AURALIS", category: "Rendering")
 
@@ -46,40 +50,60 @@ final class RenderContext: @unchecked Sendable {
             throw RenderSetupError.commandQueueCreationFailed
         }
         queue.label = "AURALIS main queue"
-
-        let library: MTLLibrary
         do {
             library = try device.makeDefaultLibrary(bundle: bundle)
         } catch {
             throw RenderSetupError.shaderLibraryUnavailable(underlying: error)
         }
-
         self.device = device
         self.commandQueue = queue
-        self.organicPipeline = try Self.makeOrganicPipeline(device: device, library: library)
         Self.logger.info("Metal ready on \(device.name, privacy: .public)")
     }
 
-    private static func makeOrganicPipeline(device: MTLDevice, library: MTLLibrary) throws -> MTLRenderPipelineState {
-        let vertexName = "auralis_fullscreenVertex"
-        let fragmentName = "auralis_organicFragment"
-        guard let vertexFunction = library.makeFunction(name: vertexName) else {
-            throw RenderSetupError.shaderFunctionMissing(name: vertexName)
+    func function(named name: String) throws -> MTLFunction {
+        guard let function = library.makeFunction(name: name) else {
+            throw RenderSetupError.shaderFunctionMissing(name: name)
         }
-        guard let fragmentFunction = library.makeFunction(name: fragmentName) else {
-            throw RenderSetupError.shaderFunctionMissing(name: fragmentName)
-        }
+        return function
+    }
 
+    /// Builds a render pipeline. `additive` enables ONE + ONE blending on
+    /// attachment 0 (used for particles accumulating light).
+    func makeRenderPipeline(label: String,
+                            vertex: String,
+                            fragment: String,
+                            colorFormats: [MTLPixelFormat],
+                            additive: Bool = false) throws -> MTLRenderPipelineState {
         let descriptor = MTLRenderPipelineDescriptor()
-        descriptor.label = "Organic raymarch"
-        descriptor.vertexFunction = vertexFunction
-        descriptor.fragmentFunction = fragmentFunction
-        descriptor.colorAttachments[0].pixelFormat = colorPixelFormat
-
+        descriptor.label = label
+        descriptor.vertexFunction = try function(named: vertex)
+        descriptor.fragmentFunction = try function(named: fragment)
+        for (index, format) in colorFormats.enumerated() {
+            descriptor.colorAttachments[index].pixelFormat = format
+        }
+        if additive, let attachment = descriptor.colorAttachments[0] {
+            attachment.isBlendingEnabled = true
+            attachment.rgbBlendOperation = .add
+            attachment.alphaBlendOperation = .add
+            attachment.sourceRGBBlendFactor = .one
+            attachment.destinationRGBBlendFactor = .one
+            attachment.sourceAlphaBlendFactor = .zero
+            attachment.destinationAlphaBlendFactor = .one
+        }
         do {
             return try device.makeRenderPipelineState(descriptor: descriptor)
         } catch {
-            throw RenderSetupError.pipelineCreationFailed(underlying: error)
+            throw RenderSetupError.pipelineCreationFailed(label: label, underlying: error)
+        }
+    }
+
+    func makeComputePipeline(function name: String) throws -> MTLComputePipelineState {
+        do {
+            return try device.makeComputePipelineState(function: try function(named: name))
+        } catch let error as RenderSetupError {
+            throw error
+        } catch {
+            throw RenderSetupError.pipelineCreationFailed(label: name, underlying: error)
         }
     }
 }

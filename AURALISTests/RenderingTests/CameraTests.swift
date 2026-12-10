@@ -42,4 +42,25 @@ struct CameraTests {
         #expect(distance > 3.5 && distance < 7)
         #expect(isOrthonormal(CameraBasis(camera: camera)))
     }
+
+    /// Particles (rasterised with the matrices) and the organism (raymarched
+    /// from the basis) must agree: a point on the ray through NDC (x, y) has
+    /// to project back to (x, y).
+    @Test(arguments: [(Float(0.0), Float(0.0)), (0.5, -0.3), (-0.9, 0.8)])
+    func projectionMatchesRaymarchRays(ndcX: Float, ndcY: Float) {
+        let camera = AutonomousCameraRig().camera(at: 42)
+        let basis = CameraBasis(camera: camera)
+        let tanHalfFov = tan(camera.verticalFieldOfView * 0.5)
+        let aspect: Float = 1.6
+        let direction = simd_normalize(basis.forward + ndcX * aspect * tanHalfFov * basis.right + ndcY * tanHalfFov * basis.up)
+        let point = camera.position + direction * 3.7
+
+        let viewProjection = CameraMath.perspective(tanHalfFov: tanHalfFov, aspect: aspect, near: 0.05, far: 100)
+            * CameraMath.viewMatrix(position: camera.position, basis: basis)
+        let clip = viewProjection * SIMD4(point, 1)
+        #expect(abs(clip.x / clip.w - ndcX) < 1e-4)
+        #expect(abs(clip.y / clip.w - ndcY) < 1e-4)
+        let depth = clip.z / clip.w
+        #expect(depth > 0 && depth < 1, "point in front of the camera must have depth in (0, 1)")
+    }
 }

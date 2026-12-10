@@ -50,3 +50,77 @@ Offscreen shader optimization (single frame at 1440×900): the first version too
 
 ### Next: Phase 2 (generative environment)
 Multiple organic structures at different depths, GPU particles driven by curl noise, a volumetric atmosphere, a material system, and composition rules.
+
+## Phase 2 plan: generative environment
+
+Phase 2 is split into milestones. Each one is built, tested and seen running before the next starts.
+
+| # | Milestone | Content |
+|---|---|---|
+| 2.1 | Rendering pipeline | HDR scene target + depth, separate particle and post passes, bloom, tone mapping moved to the end, smoother glow |
+| 2.2 | GPU particles | Compute-shader particles: curl-noise flow, pushed away from and swirling around the organism, depth-aware soft particles |
+| 2.3 | Environment composition | Several structures at different depths and scales, laid out on the CPU by a `WorldGenerator`, appearing and fading slowly |
+| 2.4 | Materials and lighting | A material per structure, a slowly changing colour palette, a lighting rig |
+| 2.5 | Atmosphere | Noise-shaped fog volume and light-scattering approximations |
+| 2.6 | Camera and composition rules | Framing that keeps desktop-icon areas calm; smarter camera paths |
+| 2.7 | Tuning | Profiling and visual review across long runs |
+
+GPU budget for Phase 2 (M1, 1080×675): stay at or below about 10 ms of GPU time per frame at 30 FPS.
+
+## 2026-12-10: Milestones 2.1 (rendering pipeline) and 2.2 (GPU particles)
+
+### Implemented
+- **Frame pipeline (`FrameRenderer`),** in this order:
+  1. particle simulation (compute)
+  2. scene ray-march into an HDR colour target and a depth target (distance along the ray)
+  3. additive particle sprites, faded against scene depth
+  4. bloom: bright-pass at quarter resolution, then an `MPSImageGaussianBlur`
+  5. composite: exposure, vignette, ACES tone mapping and dithering into the drawable
+- **Shaders split into shared headers:** `Common.h`, `Organism.h` (the organism's distance function, used by both the ray-marcher and the particles), and separate files for the full-screen vertex shader, the scene, particles and post-processing.
+- **Glow halo is now integrated along the ray** (density × step length). This fixes Phase 1 known issue #2: the ripple lines are gone in rendered frames.
+- **Grazing rays that run out of steps just short of the surface now count as hits.** This removes dark "crack" lines inside the silhouette caused by the 56-step limit.
+- **GPU particles:** 24,000 particles in a GPU-only buffer.
+  - Motion: inertia-smoothed curl-noise flow, pushed away from and swirling around the organism's surface, and gently pulled back if they drift too far.
+  - Look: lit by closeness to the organism (an aura, not a starfield), sized by depth while keeping their total light constant, brightened by speed, and tinted in the scene palette.
+- **New visual parameters in `EnvironmentState`:** particle flow and brightness, exposure, bloom strength, vignette, and the per-frame time step.
+
+### Tests: 21 of 21 pass
+New tests:
+- byte-size guards for `FrameUniforms` (176), `Particle` (32) and `PostUniforms` (32)
+- the particle camera projection agrees with the ray-marcher's rays (3 points)
+- particles stay finite, inside radius 6 and moving over 10 simulated seconds
+- full-pipeline renders (visibility, dark corners averaged over 12×12 patches, animation, determinism)
+
+Bug found by the tests and fixed: particles could overshoot the radius limit, because the bounds check used the position from before the move.
+
+### Visual iteration
+- **First particle version:** read as a bright starfield, which breaks the "atmosphere, not dominant" rule.
+- **Second version:** too faint.
+- **Final:** a dim aura around the body, with visible flow currents.
+
+### Measurements (1080×675)
+
+| Configuration | Offscreen GPU (full clock) | Live GPU | Live GPU utilization | Live CPU | Memory |
+|---|---|---|---|---|---|
+| Phase 1 (single pass) | ~5.7 ms | ~9.5 ms | ~40% | ~4% | ~60 MB |
+| Milestones 2.1 + 2.2 | ~8.5 ms | ~13.5 ms (10–11 ms when partly covered) | ~60% | ~6% | ~61 MB |
+
+Cost breakdown, offscreen:
+- scene ray-march: about 7.3 ms
+- particles (24,000): about 0.4 ms
+- background, bloom and composite: about 0.9 ms
+
+Things tried that didn't help:
+- Larger steps far from the surface: no change, so I reverted it.
+- Fewer maximum steps: 48 steps gave the same cost (8.5 ms), 40 gave 8.2 ms, and 32 was slower (9.0 ms, because more rays take the near-miss path and get shaded).
+
+The cost is in each distance evaluation (noise-heavy) multiplied by the number of pixels.
+
+### Known issues
+1. **Live GPU time is about 13.5 ms, over my Phase 2 target of about 10 ms.** Options that need a design decision:
+   - precompute noise into a 3D texture (risk: visible facets in lighting from trilinear interpolation)
+   - ray-march at a lower rate and reproject between frames
+   - adaptive frame rate or render scale
+   - a lower default render scale
+2. **No live desktop screenshot of milestone 2.2:** the chat window covered the desktop. The visuals were checked through offscreen renders of the same pipeline.
+3. Still to come in Phase 2: multiple structures (2.3), materials (2.4), atmosphere volume (2.5), composition rules (2.6).

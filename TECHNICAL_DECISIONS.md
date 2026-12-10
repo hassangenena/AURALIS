@@ -33,3 +33,19 @@ Local builds are signed ad hoc, which needs no Apple ID. **This is a known risk 
 
 ## TD-008 Swift 6 language mode, Swift Testing
 Strict concurrency is on from day one. UI, window and rendering classes are `@MainActor`. `PerformanceMonitor` uses `OSAllocatedUnfairLock` because GPU completion handlers run on other threads.
+
+## TD-009 Multi-pass HDR pipeline with MPS blur
+- **Options considered:** keep a single pass that tone-maps inside the ray-marcher; or a multi-pass HDR pipeline.
+- **Choice:** the scene renders into `rgba16Float` plus a separate depth target; particles add light on top; bloom and tone mapping happen once at the end.
+- **Why:** particles and future layers must add light before tone mapping, bloom needs HDR values, and particles need scene depth for soft occlusion.
+- **Blur:** `MPSImageGaussianBlur` (Apple's optimized blur, part of the OS, so no dependency) at quarter resolution. Measured cost: background, bloom and composite together are about 0.9 ms.
+
+## TD-010 GPU-resident particles with curl-noise flow
+- **Options considered:** simulating particles on the CPU and uploading each frame; or a GPU compute simulation in a GPU-only buffer.
+- **Choice:** GPU compute in a buffer the CPU never touches.
+- **Why:** there's no per-frame CPU work or upload; measured at about 0.4 ms for 24,000 particles.
+- **Motion:** the curl of a vector noise potential gives swirling flow without clumping into points or leaving holes. The organism's own distance function provides the push away from and swirl around its surface. Velocity relaxes toward the desired flow over about 0.7 s, so motion never snaps.
+- **Drawing:** point sprites, which are hardware-supported and need no geometry buffer. Each is a soft round sprite, sized by depth while keeping its total light constant.
+
+## TD-011 Ray-march step budget and the near-miss rule
+A ray that runs out of steps while within 0.02 of the surface counts as a hit. Profiling showed the step limit isn't the cost driver: between 40 and 56 steps the time barely changed. Each distance evaluation is.

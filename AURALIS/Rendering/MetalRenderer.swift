@@ -9,16 +9,16 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     let context: RenderContext
     let simulation: WorldSimulation
     let performance: PerformanceMonitor
-    private let organicPass: OrganicPass
-    private(set) var quality: RenderQuality
+    private let frameRenderer: FrameRenderer
+    let quality: RenderQuality
 
     private static let logger = Logger(subsystem: "local.auralis.AURALIS", category: "Rendering")
 
-    init(context: RenderContext, simulation: WorldSimulation, performance: PerformanceMonitor, quality: RenderQuality = .standard) {
+    init(context: RenderContext, simulation: WorldSimulation, performance: PerformanceMonitor, quality: RenderQuality = .standard) throws {
         self.context = context
         self.simulation = simulation
         self.performance = performance
-        self.organicPass = OrganicPass(context: context)
+        self.frameRenderer = try FrameRenderer(context: context, quality: quality)
         self.quality = quality
         super.init()
     }
@@ -26,7 +26,7 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// Creates a view configured for this renderer.
     func makeView(frame: NSRect) -> AuralisMetalView {
         let view = AuralisMetalView(frame: frame, device: context.device)
-        view.colorPixelFormat = RenderContext.colorPixelFormat
+        view.colorPixelFormat = RenderContext.outputPixelFormat
         view.framebufferOnly = true
         view.enableSetNeedsDisplay = false
         view.preferredFramesPerSecond = quality.framesPerSecond
@@ -46,23 +46,19 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         let now = CACurrentMediaTime()
         let state = simulation.advance(to: now)
 
-        guard let passDescriptor = view.currentRenderPassDescriptor,
-              let drawable = view.currentDrawable,
+        guard let drawable = view.currentDrawable,
               let commandBuffer = context.commandQueue.makeCommandBuffer() else {
             return  // No drawable this tick (e.g. window off-screen); try next frame.
         }
         commandBuffer.label = "AURALIS frame"
 
-        // The full-screen triangle writes every pixel, so skip clearing.
-        passDescriptor.colorAttachments[0].loadAction = .dontCare
-
-        let size = view.drawableSize
-        let targetSize = SIMD2<Float>(Float(size.width), Float(size.height))
-        guard organicPass.encode(into: commandBuffer, passDescriptor: passDescriptor,
-                                 state: state, targetSize: targetSize, quality: quality) else {
-            Self.logger.error("Failed to create render encoder")
+        do {
+            try frameRenderer.encodeFrame(into: commandBuffer, state: state, output: drawable.texture)
+        } catch {
+            Self.logger.error("Frame encoding failed: \(String(describing: error), privacy: .public)")
             return
         }
+        let size = view.drawableSize
 
         let monitor = performance
         commandBuffer.addCompletedHandler { buffer in

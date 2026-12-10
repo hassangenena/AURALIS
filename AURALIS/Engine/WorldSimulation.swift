@@ -33,12 +33,16 @@ final class WorldSimulation {
     @discardableResult
     func advance(to timestamp: Double) -> EnvironmentState {
         defer { lastTimestamp = timestamp }
-        guard let last = lastTimestamp else { return state }
+        guard let last = lastTimestamp else {
+            state.deltaTime = 0
+            return state
+        }
 
         let wallDelta = max(0, timestamp - last)
         let step = min(wallDelta, Self.maximumStep) * Double(state.evolutionSpeed)
 
         state.worldTime += step
+        state.deltaTime = step
         state.frameIndex &+= 1
         state.camera = cameraRig.camera(at: state.worldTime)
         return state

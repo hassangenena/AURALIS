@@ -59,3 +59,32 @@ struct CameraBasis: Equatable, Sendable {
         self.up = up
     }
 }
+
+/// Matrices for rasterised content. They must agree exactly with the
+/// raymarcher's ray generation (`forward + x·aspect·tan·right + y·tan·up`),
+/// otherwise particles would drift relative to the organism.
+enum CameraMath {
+    /// Right-handed view matrix: camera at origin looking down −Z.
+    static func viewMatrix(position: SIMD3<Float>, basis: CameraBasis) -> simd_float4x4 {
+        let r = basis.right, u = basis.up, f = basis.forward
+        return simd_float4x4(columns: (
+            SIMD4(r.x, u.x, -f.x, 0),
+            SIMD4(r.y, u.y, -f.y, 0),
+            SIMD4(r.z, u.z, -f.z, 0),
+            SIMD4(-simd_dot(r, position), -simd_dot(u, position), simd_dot(f, position), 1)
+        ))
+    }
+
+    /// Right-handed perspective projection with Metal's [0, 1] clip depth.
+    static func perspective(tanHalfFov: Float, aspect: Float, near: Float, far: Float) -> simd_float4x4 {
+        let ys = 1 / tanHalfFov
+        let xs = ys / aspect
+        let zs = far / (near - far)
+        return simd_float4x4(columns: (
+            SIMD4(xs, 0, 0, 0),
+            SIMD4(0, ys, 0, 0),
+            SIMD4(0, 0, zs, -1),
+            SIMD4(0, 0, zs * near, 0)
+        ))
+    }
+}

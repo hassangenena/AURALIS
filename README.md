@@ -2,7 +2,7 @@
 
 A native macOS app that turns the desktop into a continuously evolving, procedurally generated 3D environment, which will later be influenced by music.
 
-**Status: Phase 1 (native foundation) is complete.** There's no audio yet. That starts in Phase 3.
+**Status: Phase 1 is complete. Phase 2 is in progress: milestones 2.1 (HDR rendering pipeline and bloom) and 2.2 (GPU particles) are done.** There's no audio yet. That starts in Phase 3.
 
 ## What works today
 
@@ -11,6 +11,8 @@ A native macOS app that turns the desktop into a continuously evolving, procedur
 | Menu bar agent app (no Dock icon) | Implemented, launched and checked |
 | Metal setup, shader compile, pipeline | Implemented, covered by tests |
 | Ray-marched organic SDF body, animated with noise | Implemented, seen on the real desktop |
+| HDR pipeline: scene + depth → particles → bloom → tone map | Implemented, covered by tests, checked in offscreen renders |
+| GPU particles (24,000, curl-noise flow around the organism) | Implemented, covered by tests, checked in offscreen renders |
 | Slow autonomous camera drift | Implemented, covered by tests |
 | Desktop-level window (above wallpaper, below icons and apps) | Implemented; window order checked with `CGWindowListCopyWindowInfo` and a screenshot |
 | Auto-idle when the window is fully covered | Implemented; seen once in the logs |
@@ -45,12 +47,12 @@ Performance numbers are written to the system log every 10 seconds. Use `/usr/bi
 | Metric | Value |
 |---|---|
 | Frame rate | 30.0 FPS (capped on purpose) |
-| GPU time per frame | ~9.5 ms at 1080×675 px |
-| CPU use | 3.5–4.5% |
-| Memory | ~60 MB |
-| GPU utilization (IOAccelerator) | ~40% (system idle baseline ~8%) |
+| GPU time per frame | ~13.5 ms live at 1080×675 px (~8.5 ms offscreen at full GPU clock) |
+| CPU use | ~6% |
+| Memory | ~61 MB |
+| GPU utilization (IOAccelerator) | ~60% (system idle baseline ~8%) |
 
-GPU cost is the main open performance issue. See `DEVELOPMENT_LOG.md`.
+GPU cost is over the Phase 2 target (about 10 ms) and is the main open issue. See `DEVELOPMENT_LOG.md`.
 
 ## Documentation
 
