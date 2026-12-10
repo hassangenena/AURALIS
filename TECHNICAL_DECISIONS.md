@@ -1,0 +1,35 @@
+# Technical decisions
+
+## TD-001 Project format: hand-written Xcode project with folder-synchronized groups
+- **Options considered:** Swift Package Manager executable; XcodeGen or Tuist; an Xcode project.
+- **Choice:** an Xcode project (format version 77) whose groups mirror the folders on disk, so new files under `AURALIS/` and `AURALISTests/` are picked up automatically.
+- **Why:** a menu bar `.app` needs an Info.plist (`LSUIElement`), a compiled `default.metallib` and a hosted test bundle. SwiftPM doesn't reliably compile `.metal` files from the command line. XcodeGen and Tuist would be third-party dependencies, which the spec asks us to avoid.
+- **Deviation from the spec's folder layout:** sources live under `AURALIS/` and tests under `AURALISTests/`, following the usual Xcode convention. The subfolders (App, Engine, Rendering, Desktop, UI) match the spec. No empty Audio files were created; they arrive in Phase 3.
+
+## TD-002 Minimum macOS 15.0, built with the macOS 27.2 SDK
+The spec targets macOS 15 or later. The development Mac runs 26.7.3 and Xcode 27.2. Any API newer than macOS 15 must be wrapped in `#available` checks, and the compiler setting `CLANG_WARN_UNGUARDED_AVAILABILITY` is on to catch misses.
+
+## TD-003 Geometry technique for Phase 1: ray-marched SDF
+- **Options considered:** a CPU or GPU mesh (marching cubes); a parametric mesh plus vertex displacement; a signed distance field (SDF) ray-marched in a fragment shader.
+- **Choice:** an SDF built from a core plus four orbiting lobes merged with a smooth minimum (like metaballs), domain-warped by moving vector noise, with 2-octave fBm surface detail.
+- **Why:** an SDF gives continuous deformation, merging and separation with no meshes to rebuild and no CPU work per frame. It's the most direct route to the spec's "flow, twist, merge, separate".
+- **Trade-off:** cost scales with pixels × march steps, so render scale is the main quality setting (TD-006). Marching cubes stays an option for Phase 2 if we need many distinct objects.
+
+## TD-004 Desktop integration: borderless window at `kCGDesktopWindowLevel`
+- **Observed on macOS 26.7.3** (from `CGWindowListCopyWindowInfo`, front to back): Finder icons at level −2147483603, **AURALIS at −2147483623**, Dock wallpaper at −2147483624.
+- **Window settings:** `.canJoinAllSpaces`, `.stationary`, `.ignoresCycle`, `.fullScreenNone`; `ignoresMouseEvents = true`; `canBecomeKey = false`.
+- **Shown with `orderFrontRegardless()`,** because the app is a background menu bar agent that is never active.
+- **Not yet tested:** Spaces switching, Mission Control, multiple displays, sleep/wake. These are Phase 5.
+- **Rejected alternative:** replacing the wallpaper image. It can't show real-time content.
+
+## TD-005 Rendering driver: MTKView on the main thread, uniforms via `setFragmentBytes`
+`MTKView` provides display-synced timing, drawable management and pausing. The per-frame CPU work is trivial, so a separate render thread isn't worth the complexity yet. We'll revisit in Phase 2 if particle simulation needs CPU-side work.
+
+## TD-006 Fixed render scale and frame cap (Phase 1)
+The drawable is 0.375 × native pixels (1080×675 on this Mac) and the window server upscales it. The cap is 30 FPS and there are at most 56 march steps. These came from measurement: 0.5 scale cost about 13–17 ms of GPU per frame live; 0.375 costs about 9.5 ms, and the upscaled image looks practically identical (`DEVELOPMENT_LOG.md`).
+
+## TD-007 Ad-hoc code signing and no sandbox (for now)
+Local builds are signed ad hoc, which needs no Apple ID. **This is a known risk for Phase 3:** macOS ties screen and audio capture permission to the app's code signature, and ad-hoc signatures change every build, so the permission prompt would come back after each build. Before Phase 3 we should sign with a stable Apple Development certificate (a free Apple ID is enough).
+
+## TD-008 Swift 6 language mode, Swift Testing
+Strict concurrency is on from day one. UI, window and rendering classes are `@MainActor`. `PerformanceMonitor` uses `OSAllocatedUnfairLock` because GPU completion handlers run on other threads.

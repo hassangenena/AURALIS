@@ -1,0 +1,59 @@
+# AURALIS
+
+A native macOS app that turns the desktop into a continuously evolving, procedurally generated 3D environment, which will later be influenced by music.
+
+**Status: Phase 1 (native foundation) is complete.** There's no audio yet. That starts in Phase 3.
+
+## What works today
+
+| Feature | State |
+|---|---|
+| Menu bar agent app (no Dock icon) | Implemented, launched and checked |
+| Metal setup, shader compile, pipeline | Implemented, covered by tests |
+| Ray-marched organic SDF body, animated with noise | Implemented, seen on the real desktop |
+| Slow autonomous camera drift | Implemented, covered by tests |
+| Desktop-level window (above wallpaper, below icons and apps) | Implemented; window order checked with `CGWindowListCopyWindowInfo` and a screenshot |
+| Auto-idle when the window is fully covered | Implemented; seen once in the logs |
+| Auto-idle when displays sleep | Implemented, **not yet tested** |
+| Pause/Resume and Enable/Disable menu items | Implemented, **not yet clicked through and checked** |
+| Re-fit the window on resolution change | Implemented, **not yet tested** |
+| Multiple displays, Spaces, full-screen apps | **Not supported or tested yet** (Phase 5) |
+
+## Requirements
+
+- Apple Silicon Mac running macOS 15 or later (developed on an M1 MacBook Air with macOS 26.7.3)
+- Xcode 27.2 or later, with the Metal Toolchain component installed (`xcodebuild -downloadComponent MetalToolchain`)
+
+## Build, test and run
+
+```bash
+xcodebuild -project AURALIS.xcodeproj -scheme AURALIS -configuration Release -derivedDataPath build/DerivedData build
+xcodebuild -project AURALIS.xcodeproj -scheme AURALIS -derivedDataPath build/DerivedData test
+open build/DerivedData/Build/Products/Release/AURALIS.app
+```
+
+Or open `AURALIS.xcodeproj` in Xcode and press Run. The app appears as a hexagon-grid icon in the menu bar, with no Dock icon. Choose **Quit AURALIS** to get your normal wallpaper back.
+
+Performance numbers are written to the system log every 10 seconds. Use `/usr/bin/log` because a shell alias may shadow `log`:
+
+```bash
+/usr/bin/log show --last 1m --info --style compact --predicate 'subsystem == "local.auralis.AURALIS" AND category == "Performance"'
+```
+
+## Measured performance (M1, 1440×900 pt Retina, Release build)
+
+| Metric | Value |
+|---|---|
+| Frame rate | 30.0 FPS (capped on purpose) |
+| GPU time per frame | ~9.5 ms at 1080×675 px |
+| CPU use | 3.5–4.5% |
+| Memory | ~60 MB |
+| GPU utilization (IOAccelerator) | ~40% (system idle baseline ~8%) |
+
+GPU cost is the main open performance issue. See `DEVELOPMENT_LOG.md`.
+
+## Documentation
+
+- `ARCHITECTURE.md`: the modules and how data flows between them
+- `TECHNICAL_DECISIONS.md`: the decisions made, with the alternatives considered
+- `DEVELOPMENT_LOG.md`: progress by milestone, measurements and known issues
