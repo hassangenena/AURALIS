@@ -28,6 +28,11 @@ struct EnvironmentState: Equatable, Sendable {
     /// Structures currently in the world (anchor first), from WorldGenerator.
     var structures: [StructureState] = [StructureState.anchor]
 
+    // MARK: Light
+
+    /// Key-light direction and colour palette, from LightingCycle.
+    var lighting = LightingState.initial
+
     // MARK: Particles
 
     /// Particle flow speed multiplier (1 = nominal).

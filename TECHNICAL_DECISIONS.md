@@ -80,3 +80,14 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
   - A per-pixel sort of the structures (small dynamically indexed arrays) about doubled the scene cost even with one structure. The CPU now sorts structures near to far once per frame; the nearest-hit test keeps the result correct in any order.
   - Giving each structure its own clock phase stopped the compiler from computing the lobe orbits (16 sines) once per pixel; it then evaluated them at every step, doubling the cost again. Lobe positions are now computed on the CPU once per frame (`FrameRenderer.organismLobes`) and uploaded with each structure.
 - **Constraint:** lobe spread is capped at 1. At 1 the lobes already reach about 2.99 local units, against a bounding radius of 3.
+
+## TD-014 Materials and lighting: CPU-resolved material constants, one shading model
+- **Problem:** milestone 2.4 needs a material per structure and a slowly changing palette, without shader branching or a visible change in the anchor's established look.
+- **Options considered:**
+  - (a) A material ID per structure and a `switch` in the shader. Simple, but divergent branches, and every new family means shader code.
+  - (b) Material constants resolved on the CPU per frame (family × tint × palette), with one branch-free shading model on the GPU. The only branch is emission, which is uniform for a whole structure.
+  - (c) Textures or lookup tables per material. Unnecessary for procedural surfaces, and more memory.
+- **Chosen: (b).** Families differ only in numbers (wrap, transmission, iridescence, specular, sheen, edge glow, emission), so the palette can crossfade every material continuously, and new families need no shader change. `SurfaceMaterial` (96 bytes) travels with each structure; `SceneLighting` (160 bytes) sits inside `FrameUniforms`.
+- **Palette:** five hand-tuned moods in linear light, crossfaded by `LightingCycle` as a pure function of seed and time, like TD-013. They stay dark in the background so the desktop stays calm; colour lives in sheen, rims, particles and emission.
+- **Regression guard:** the pearl family under the first mood reproduces the Phase 2 constants exactly, and a test pins this.
+- **Cost (measured back to back):** about +0.3–0.4 ms offscreen, from the extra shading terms. Structures are now passed to shader functions by `constant` reference instead of by value.

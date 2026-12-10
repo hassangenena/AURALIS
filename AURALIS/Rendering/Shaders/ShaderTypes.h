@@ -10,6 +10,29 @@
 
 #include <simd/simd.h>
 
+/// The lighting rig and colour palette of one frame (milestone 2.4, TD-014).
+/// Resolved on the CPU from LightingCycle, which crossfades slowly between
+/// palette moods. All colours are LINEAR light.
+typedef struct {
+    /// Unit vector toward the key light; it orbits slowly.
+    simd_float3 keyDirection;
+    simd_float3 keyColor;
+    /// Cool light from below / the sky dome.
+    simd_float3 fillColor;
+    /// Light transmitted through thin regions when the key is behind the body.
+    simd_float3 rimColor;
+    /// Background gradient: bottom and top of the sky dome.
+    simd_float3 skyLow;
+    simd_float3 skyHigh;
+    /// Faint drifting haze added to the background.
+    simd_float3 haze;
+    /// Glow around structures for rays that pass near them.
+    simd_float3 halo;
+    /// Particle tints: the two ends of the per-particle colour range.
+    simd_float3 particleDeep;
+    simd_float3 particlePale;
+} SceneLighting;
+
 /// Per-frame constants shared by every pass (scene, particles).
 typedef struct {
     /// World → clip transform for rasterised content (particles). Matches the
@@ -43,10 +66,32 @@ typedef struct {
     int particleCount;
     /// Number of valid entries in the structure array (≤ kAuralisMaxStructures).
     int structureCount;
+    /// Lighting rig and palette for this frame.
+    SceneLighting lighting;
 } FrameUniforms;
 
 /// Upper bound on simultaneously drawn structures (WorldGenerator slots).
 #define kAuralisMaxStructures 8
+
+/// How a structure's surface responds to light (milestone 2.4, TD-014).
+/// Built on the CPU from a material family and the current palette, so a
+/// shader evaluates every family with the same branch-free code.
+typedef struct {
+    /// rgb = body colour, w = diffuse wrap 0…1 (higher = softer, more translucent).
+    simd_float4 albedoWrap;
+    /// rgb = colour of light transmitted through thin regions, w = strength.
+    simd_float4 transmission;
+    /// rgb = thin-film palette phase, w = iridescent sheen strength.
+    simd_float4 film;
+    /// rgb = emitted HDR colour (0 = no emission), w = pulse rate (rad/s).
+    simd_float4 emission;
+    /// x = specular exponent, y = specular strength, z = velvet sheen strength,
+    /// w = spatial frequency of the emission pattern.
+    simd_float4 response;
+    /// x = thin-edge glow (light passing through the silhouette, for clear
+    /// materials), yzw reserved (0).
+    simd_float4 optics;
+} SurfaceMaterial;
 
 /// One organic structure in the world, laid out on the CPU by WorldGenerator.
 /// The organism SDF is evaluated in the structure's local frame:
@@ -63,6 +108,8 @@ typedef struct {
     /// CPU once per frame (TD-013): they depend only on time, and evaluating
     /// their 16 sines per raymarch step doubled the scene cost.
     simd_float4 lobes[4];
+    /// Surface material for this frame.
+    SurfaceMaterial material;
 } StructureData;
 
 /// One GPU particle. Two float4s keep the layout trivially portable.

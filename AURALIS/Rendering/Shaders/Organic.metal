@@ -29,15 +29,13 @@ static float2 intersectSphere(float3 origin, float3 direction, float3 center, fl
     return float2(-b - h, -b + h);
 }
 
-/// Deep, slightly uneven atmospheric backdrop with a faint drifting haze.
-/// Values are LINEAR light: the sRGB output lifts them considerably.
+/// Deep, slightly uneven atmospheric backdrop with a faint drifting haze, in
+/// the current palette. Values are LINEAR light: the sRGB output lifts them.
 static float3 backgroundColor(float3 direction, constant FrameUniforms& u) {
     float vertical = direction.y * 0.5f + 0.5f;
-    float3 deep = float3(0.0010f, 0.0014f, 0.0035f);
-    float3 upper = float3(0.0035f, 0.0055f, 0.0120f);
-    float3 color = mix(deep, upper, smoothstep(0.0f, 1.0f, vertical));
+    float3 color = mix(u.lighting.skyLow, u.lighting.skyHigh, smoothstep(0.0f, 1.0f, vertical));
     float haze = auralis_gradientNoise(direction * 2.2f + float3(0.0f, 0.0f, u.time * 0.015f) + u.seed);
-    color += float3(0.0020f, 0.0035f, 0.0060f) * (0.5f + 0.5f * haze);
+    color += u.lighting.haze * (0.5f + 0.5f * haze);
     return color;
 }
 
@@ -48,54 +46,76 @@ static float atmosphereFog(float travelled) {
     return 1.0f - exp(-max(travelled - 3.0f, 0.0f) * 0.065f);
 }
 
-static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float travelled, StructureData structure,
+/// Lights one surface point with the scene's rig and the structure's material
+/// (TD-014). One branch-free model covers every material family: the CPU
+/// sets the terms a family does not use to zero.
+static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float travelled, constant StructureData& structure,
                            constant FrameUniforms& u, texture3d<half> warpField, texture3d<half> detailField) {
-    const float3 keyDirection = normalize(float3(0.55f, 0.75f, 0.35f));
-    const float3 keyColor = float3(1.00f, 0.92f, 0.85f);
-    const float3 fillColor = float3(0.18f, 0.30f, 0.55f);
+    constant SceneLighting& light = u.lighting;
+    constant SurfaceMaterial& m = structure.material;
+    float3 keyDirection = light.keyDirection;
 
     float facing = saturate(dot(n, viewDirection));
     float fresnel = pow(1.0f - facing, 3.0f);
 
     // Wrapped diffuse: light bleeds past the terminator, a cheap stand-in for
-    // subsurface scattering that gives a soft, translucent look.
-    float wrap = 0.55f;
+    // subsurface scattering. More wrap reads softer and more translucent.
+    float wrap = m.albedoWrap.w;
     float diffuse = saturate((dot(n, keyDirection) + wrap) / (1.0f + wrap));
 
     // Thin-film-like iridescence: hue depends on view angle and drifts slowly.
     float3 local = (p - structure.centerScale.xyz) / structure.centerScale.w;
-    float filmPhase = facing * 0.9f + 0.12f * auralis_gradientNoise(local * 1.3f + u.seed + structure.parameters.y)
-                    + u.time * 0.006f;
+    float pattern = auralis_gradientNoise(local * 1.3f + u.seed + structure.parameters.y);
+    float filmPhase = facing * 0.9f + 0.12f * pattern + u.time * 0.006f;
     float3 iridescent = auralis_palette(filmPhase,
                                         float3(0.50f, 0.50f, 0.55f),
                                         float3(0.45f, 0.40f, 0.45f),
                                         float3(1.00f, 1.00f, 1.00f),
-                                        float3(0.00f, 0.15f, 0.30f));
+                                        m.film.xyz);
 
-    float3 bodyColor = float3(0.05f, 0.11f, 0.16f);
-    float3 color = bodyColor * (0.25f + keyColor * diffuse * 0.9f);
-    color += fillColor * 0.10f * saturate(-n.y * 0.5f + 0.5f);
-    color += iridescent * fresnel * 0.55f;                       // pearlescent sheen
+    float3 color = m.albedoWrap.rgb * (0.25f + light.keyColor * diffuse * 0.9f);
+    color += light.fillColor * 0.10f * saturate(-n.y * 0.5f + 0.5f);
+    color += iridescent * fresnel * m.film.w;                   // pearlescent sheen
 
     float3 halfVector = normalize(keyDirection + viewDirection);
-    float specular = pow(saturate(dot(n, halfVector)), 48.0f);
-    color += keyColor * specular * 0.45f;                        // soft highlight (feeds bloom)
+    float specular = pow(saturate(dot(n, halfVector)), m.response.x);
+    color += light.keyColor * specular * m.response.y;         // highlight (feeds bloom)
+
+    // Velvet: soft sheen at grazing angles, tinted by the body and the lights.
+    float sheen = pow(1.0f - facing, 1.6f) * (0.35f + 0.65f * diffuse);
+    color += (m.albedoWrap.rgb * 2.5f + light.fillColor * 0.15f) * sheen * m.response.z;
 
     // Back-light transmission through thin regions.
     float transmission = pow(saturate(dot(viewDirection, -keyDirection)), 3.0f) * (1.0f - facing);
-    color += float3(0.30f, 0.55f, 0.65f) * transmission * 0.35f;
+    color += m.transmission.rgb * transmission * m.transmission.w;
+    // Clear materials: light passing through the thin silhouette from any side.
+    color += m.transmission.rgb * pow(1.0f - facing, 2.0f) * (0.4f + 0.6f * diffuse) * m.optics.x;
 
-    // One-sample ambient occlusion along the normal darkens creases between lobes.
+    // One-sample ambient occlusion along the normal darkens creases between
+    // lobes. Uses the smooth distance: the march's far-field shortcut would
+    // draw its threshold as a dark contour line here.
     float aoReach = 0.18f * structure.centerScale.w;
-    float occlusion = saturate(auralis_structureDistance(p + n * aoReach, structure, u, warpField, detailField) / aoReach);
+    float occlusion = saturate(auralis_structureDistanceSmooth(p + n * aoReach, structure, u, warpField, detailField)
+                               / aoReach);
     color *= 0.55f + 0.45f * occlusion;
+
+    // Luminous: bioluminescent veins along the zero-crossings of a slowly
+    // drifting noise, with a soft halo around them, pulsing gently and
+    // strongest in creases. Emission is not darkened by occlusion.
+    if (any(m.emission.rgb > 0.0f)) {
+        float t = structure.parameters.w;
+        float field = auralis_gradientNoise(local * m.response.w * 1.6f + float3(0.0f, -0.04f * t, 0.03f * t)
+                                            + structure.parameters.y * 1.37f);
+        float vein = 1.0f - smoothstep(0.0f, 0.07f, abs(field));
+        float aura = 1.0f - smoothstep(0.0f, 0.30f, abs(field));
+        float pulse = 0.6f + 0.4f * sin(t * m.emission.w + pattern * 4.0f);
+        float glow = (vein * 0.75f + aura * 0.25f) * pulse * (0.6f + 0.4f * (1.0f - occlusion));
+        color += m.emission.rgb * glow * (0.4f + 0.6f * facing);
+    }
 
     // Depth fog keeps the body embedded in the atmosphere.
     return mix(color, backgroundColor(-viewDirection, u), atmosphereFog(travelled));
 }
-
-/// Halo light picked up by a ray that passes near (but misses) a structure.
-constant float3 kHaloColor = float3(0.020f, 0.045f, 0.080f);
 
 fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_in]],
                                                 constant FrameUniforms& u [[buffer(0)]],
@@ -119,7 +139,7 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
 
     int count = min(u.structureCount, kAuralisMaxStructures);
     for (int i = 0; i < count; ++i) {
-        StructureData s = structures[i];
+        constant StructureData& s = structures[i];
         float radius = auralis_structureBoundingRadius(s);
         float2 bounds = intersectSphere(rayOrigin, rayDirection, s.centerScale.xyz, radius);
         // Skip structures the ray misses, or that lie behind the surface found so far.
@@ -139,7 +159,12 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
             float distance = auralis_structureDistance(p, s, u, warpField, detailField);
             lastDistance = distance;
             if (distance < 0.0012f * travelled) { hit = true; break; }
-            float stepLength = distance * 0.72f;  // under-step: SDF is not exactly Lipschitz
+            // Under-step (the SDF is not exactly Lipschitz), but never by less
+            // than ~a pixel's footprint: rays grazing a lobe's silhouette
+            // would otherwise spend the whole budget creeping along it and
+            // show the background through the crease behind it (the dark
+            // line noted in 2.2–2.3; fixed in 2.4).
+            float stepLength = max(distance * 0.72f, 0.003f * travelled);
             glow += exp(-max(distance / scale, 0.0f) * 4.0f) * min(stepLength / scale, 0.25f);
             travelled += stepLength;
         }
@@ -156,13 +181,13 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
             float rayToCenter = length(cross(rayOrigin - s.centerScale.xyz, rayDirection));
             float edgeFade = 1.0f - smoothstep(radius * 0.55f, radius * 0.95f, rayToCenter);
             float centerDistance = max(dot(s.centerScale.xyz - rayOrigin, rayDirection), 0.0f);
-            halo += kHaloColor * glow * edgeFade * s.parameters.x * (1.0f - atmosphereFog(centerDistance));
+            halo += u.lighting.halo * glow * edgeFade * s.parameters.x * (1.0f - atmosphereFog(centerDistance));
         }
     }
 
     float3 color;
     if (hitStructure >= 0) {
-        StructureData s = structures[hitStructure];
+        constant StructureData& s = structures[hitStructure];
         float3 p = rayOrigin + rayDirection * hitDistance;
         // Widen the normal's finite-difference step with distance (≈ pixel
         // footprint) so far surfaces do not alias.

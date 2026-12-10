@@ -35,7 +35,8 @@ final class FrameRenderer {
                                          particleCount: particles.capacity)
 
         let ordered = Self.sortedNearToFar(state.structures, from: state.camera.position)
-        var structures = Self.makeStructureData(ordered, worldTime: state.worldTime)
+        var structures = Self.makeStructureData(ordered, worldTime: state.worldTime,
+                                                palette: state.lighting.palette)
         uniforms.structureCount = Int32(min(ordered.count, Self.maxStructures))
 
         noise.encodeBakeIfNeeded(into: commandBuffer)   // first frame only
@@ -65,7 +66,8 @@ final class FrameRenderer {
 
     /// GPU layout of the world's structures, always `maxStructures` entries
     /// (a fixed-size upload; unused entries are zero and never read).
-    static func makeStructureData(_ structures: [StructureState], worldTime: Double) -> [StructureData] {
+    static func makeStructureData(_ structures: [StructureState], worldTime: Double,
+                                  palette: ScenePalette) -> [StructureData] {
         var data = [StructureData](repeating: StructureData(), count: maxStructures)
         for (index, structure) in structures.prefix(maxStructures).enumerated() {
             // Each structure runs on its own clock phase so forms never move in sync.
@@ -74,7 +76,8 @@ final class FrameRenderer {
             data[index] = StructureData(
                 centerScale: SIMD4(structure.center, structure.scale),
                 parameters: SIMD4(structure.presence, structure.seed, structure.detail, Float(clock)),
-                lobes: (lobes[0], lobes[1], lobes[2], lobes[3]))
+                lobes: (lobes[0], lobes[1], lobes[2], lobes[3]),
+                material: Materials.surface(family: structure.material, tint: structure.tint, palette: palette))
         }
         return data
     }
@@ -122,7 +125,8 @@ final class FrameRenderer {
             particleFlow: state.particleFlow,
             particleBrightness: state.particleBrightness,
             particleCount: Int32(particleCount),
-            structureCount: 0
+            structureCount: 0,
+            lighting: Materials.sceneLighting(state.lighting)
         )
     }
 }

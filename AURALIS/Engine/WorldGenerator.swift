@@ -30,14 +30,32 @@ struct StructureState: Equatable, Sendable {
     /// How far the lobes orbit from the core (1 = nominal, the maximum: the
     /// anchor's lobes already reach the bounding radius at 1).
     var lobeSpread: Float
+    /// Surface material family (milestone 2.4). Fixed for a structure's whole
+    /// life: it changes only when the slot is reborn while invisible.
+    var material: MaterialFamily
+    /// Where the body colour sits between the palette's two body colours (0…1).
+    var tint: Float
 
     /// The central organism: origin, unit scale, always fully present.
     static let anchor = StructureState(layer: .anchor, slot: 0, center: .zero, scale: 1, presence: 1,
-                                       seed: 0, detail: 1, lobeSpread: 1)
+                                       seed: 0, detail: 1, lobeSpread: 1, material: .pearl, tint: 0)
 
     /// Conservative radius that contains the structure's surface.
     /// Must match `kOrganismBoundingRadius` (3) in Shaders/Organism.h.
     var boundingRadius: Float { 3 * scale }
+}
+
+/// How a structure's surface responds to light (TD-014). The renderer turns a
+/// family plus the current palette into concrete material constants.
+enum MaterialFamily: Int, CaseIterable, Equatable, Sendable {
+    /// Soft, translucent body with a pearlescent sheen (the anchor's material).
+    case pearl
+    /// Nearly clear: dark body, strong transmission, sharp highlights, vivid film.
+    case glass
+    /// Matte, dense body with a soft velvet sheen at grazing angles.
+    case velvet
+    /// Translucent body with slowly pulsing bioluminescent patches.
+    case luminous
 }
 
 /// Lays out the structures of the world (milestone 2.3, TD-013).
@@ -138,13 +156,35 @@ struct WorldGenerator: Sendable {
         case .anchor:
             return nil  // handled above
         }
+        let material = Self.materialFamily(layer: slot.layer, roll: Double(r(8)))
         let half = Float(slot.indexInLayer)
         let azimuth = layerAzimuth + (half + 0.1 + 0.8 * r(5)) * .pi + drift * Float(time)
         let center = SIMD3<Float>(distance * cos(elevation) * sin(azimuth),
                                   distance * sin(elevation),
                                   distance * cos(elevation) * cos(azimuth))
         return StructureState(layer: slot.layer, slot: slotIndex, center: center, scale: scale, presence: presence,
-                              seed: 1 + 97 * r(6), detail: detail, lobeSpread: 0.75 + 0.25 * r(7))
+                              seed: 1 + 97 * r(6), detail: detail, lobeSpread: 0.75 + 0.25 * r(7),
+                              material: material, tint: r(9))
+    }
+
+    /// Picks a material family. Weights favour clear and glowing forms close
+    /// to the anchor (where their detail reads) and dense silhouettes far away
+    /// (where transmission and fine glints are lost in the fog).
+    static func materialFamily(layer: StructureState.Layer, roll: Double) -> MaterialFamily {
+        // Cumulative weights in MaterialFamily order: pearl, glass, velvet, luminous.
+        let weights: [Double]
+        switch layer {
+        case .anchor: return .pearl
+        case .satellite: weights = [0.20, 0.35, 0.10, 0.35]
+        case .middle: weights = [0.30, 0.25, 0.25, 0.20]
+        case .distant: weights = [0.35, 0.10, 0.45, 0.10]
+        }
+        var accumulated = 0.0
+        for (family, weight) in zip(MaterialFamily.allCases, weights) {
+            accumulated += weight
+            if roll < accumulated { return family }
+        }
+        return .pearl
     }
 
     // MARK: Helpers

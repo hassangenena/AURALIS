@@ -49,6 +49,9 @@ struct WorldGeneratorTests {
                         #expect(abs(structure.presence - before.presence) < 0.01)
                         #expect(simd_distance(structure.center, before.center) < 0.02,
                                 "slot \(structure.slot) jumped at t=\(time)")
+                        // Materials change only on rebirth, never while visible.
+                        #expect(structure.material == before.material && structure.tint == before.tint,
+                                "slot \(structure.slot) changed material at t=\(time)")
                     } else {
                         // Appearing: must start (almost) invisible.
                         #expect(structure.presence < 0.01 || time == 0,
@@ -84,5 +87,20 @@ struct WorldGeneratorTests {
                 }
             }
         }
+    }
+
+    @Test func materialsVaryAcrossTheWorld() {
+        #expect(StructureState.anchor.material == .pearl)
+        var seen = Set<Int>()
+        for seed in seeds {
+            for time in stride(from: 0.0, through: 6000, by: 60) {
+                for s in WorldGenerator(seed: seed).structures(at: time) {
+                    seen.insert(s.material.rawValue)
+                    #expect(s.tint >= 0 && s.tint <= 1)
+                    if s.layer == .anchor { #expect(s.material == .pearl) }
+                }
+            }
+        }
+        #expect(seen.count == MaterialFamily.allCases.count, "families seen: \(seen.sorted())")
     }
 }

@@ -15,10 +15,14 @@ struct MetalPipelineTests {
     // MARK: Layout guards (must match the MSL layout of ShaderTypes.h)
 
     @Test func frameUniformsLayoutMatchesMetal() {
-        // 64 (matrix) + 64 (4 × float3) + 8 (float2) + 44 (11 scalars) = 180, padded to 16 → 192.
-        #expect(MemoryLayout<FrameUniforms>.stride == 192)
-        // Six float4s; the scene and particle passes upload arrays of these.
-        #expect(MemoryLayout<StructureData>.stride == 96)
+        // 64 (matrix) + 64 (4 × float3) + 8 (float2) + 44 (11 scalars) = 180, padded to 16 → 192,
+        // then the 160-byte SceneLighting → 352.
+        #expect(MemoryLayout<SceneLighting>.stride == 160)
+        #expect(MemoryLayout<FrameUniforms>.stride == 352)
+        // Six float4s.
+        #expect(MemoryLayout<SurfaceMaterial>.stride == 96)
+        // Six float4s plus the material; the scene and particle passes upload arrays of these.
+        #expect(MemoryLayout<StructureData>.stride == 192)
         #expect(MemoryLayout<FrameUniforms>.alignment == 16)
     }
 
@@ -102,9 +106,9 @@ struct MetalPipelineTests {
 
     /// A structure in front of the anchor, right of centre, as seen by the
     /// camera at t = 0 (which sits at about (0, 0.9, 5.3) looking at the origin).
-    private func visibleSatellite(presence: Float) -> StructureState {
+    private func visibleSatellite(presence: Float, material: MaterialFamily = .pearl) -> StructureState {
         StructureState(layer: .satellite, slot: 1, center: SIMD3(1.6, 0.5, 2.0), scale: 0.4,
-                       presence: presence, seed: 11, detail: 1, lobeSpread: 1)
+                       presence: presence, seed: 11, detail: 1, lobeSpread: 1, material: material, tint: 0)
     }
 
     @Test func structureAtZeroPresenceIsInvisible() throws {
@@ -132,11 +136,54 @@ struct MetalPipelineTests {
     @Test func structuresAreSortedNearToFar() {
         let camera = SIMD3<Float>(0, 0, 10)
         let near = StructureState(layer: .middle, slot: 3, center: SIMD3(0, 0, 7), scale: 0.5,
-                                  presence: 1, seed: 1, detail: 1, lobeSpread: 1)
+                                  presence: 1, seed: 1, detail: 1, lobeSpread: 1, material: .pearl, tint: 0)
         let far = StructureState(layer: .distant, slot: 5, center: SIMD3(0, 0, -20), scale: 2,
-                                 presence: 1, seed: 2, detail: 1, lobeSpread: 1)
+                                 presence: 1, seed: 2, detail: 1, lobeSpread: 1, material: .velvet, tint: 1)
         let sorted = FrameRenderer.sortedNearToFar([far, .anchor, near], from: camera)
         #expect(sorted.map(\.slot) == [3, 0, 5])
+    }
+
+    // MARK: Materials and lighting (milestone 2.4)
+
+    @Test func materialFamiliesLookDifferent() throws {
+        func frame(_ family: MaterialFamily) throws -> [UInt8] {
+            try render(worldTime: 0, structures: [.anchor, visibleSatellite(presence: 1, material: family)],
+                       particleBrightness: 0)
+        }
+        let frames = try MaterialFamily.allCases.map(frame)
+        for i in frames.indices {
+            for j in frames.indices where j > i {
+                #expect(frames[i] != frames[j], "\(MaterialFamily.allCases[i]) and \(MaterialFamily.allCases[j]) render alike")
+            }
+        }
+        // Only luminous structures emit light of their own.
+        for family in MaterialFamily.allCases {
+            let m = Materials.surface(family: family, tint: 0.5, palette: LightingCycle.moods[2])
+            #expect((m.emission.x + m.emission.y + m.emission.z > 0) == (family == .luminous))
+        }
+    }
+
+    @Test func paletteChangesTheWholeFrame() throws {
+        var dusk = LightingState.initial
+        dusk.palette = LightingCycle.moods[1]
+        let abyss = try render(worldTime: 0, structures: [.anchor], particleBrightness: 0)
+        let tinted = try render(worldTime: 0, structures: [.anchor], particleBrightness: 0, lighting: dusk)
+        // Red/blue balance shifts toward red under the dusk palette.
+        func redMinusBlue(_ bytes: [UInt8]) -> Int {
+            stride(from: 0, to: bytes.count, by: 4).reduce(0) { $0 + Int(bytes[$1 + 2]) - Int(bytes[$1]) }
+        }
+        #expect(redMinusBlue(tinted) > redMinusBlue(abyss))
+    }
+
+    @Test func pearlUnderTheFirstMoodMatchesThePhase2Material() {
+        // Guards the "no visual regression" promise of TD-014 for the anchor.
+        let m = Materials.surface(family: .pearl, tint: 0, palette: LightingCycle.moods[0])
+        #expect(m.albedoWrap == SIMD4(0.05, 0.11, 0.16, 0.55))
+        #expect(m.transmission == SIMD4(0.30, 0.55, 0.65, 0.35))
+        #expect(m.film == SIMD4(0, 0.15, 0.30, 0.55))
+        #expect(m.emission == .zero)
+        #expect(m.response == SIMD4(48, 0.45, 0, 1))
+        #expect(m.optics == .zero)
     }
 
     @Test func lobesStayInsideTheBoundingRadius() {
@@ -156,7 +203,7 @@ struct MetalPipelineTests {
     // MARK: Helpers
 
     private func render(worldTime: Double, structures: [StructureState]? = nil,
-                        particleBrightness: Float = 1) throws -> [UInt8] {
+                        particleBrightness: Float = 1, lighting: LightingState? = nil) throws -> [UInt8] {
         let context = try RenderContext()
         let renderer = try FrameRenderer(context: context, quality: .standard)
         var state = EnvironmentState()
@@ -164,6 +211,7 @@ struct MetalPipelineTests {
         state.seed = 3.7
         state.particleBrightness = particleBrightness
         if let structures { state.structures = structures }
+        if let lighting { state.lighting = lighting }
         state.camera = AutonomousCameraRig().camera(at: worldTime)
 
         let texture = try makeOutputTexture(context)

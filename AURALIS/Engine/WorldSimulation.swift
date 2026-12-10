@@ -19,6 +19,7 @@ final class WorldSimulation {
     private var lastTimestamp: Double?
     private let cameraRig: AutonomousCameraRig
     private let worldGenerator: WorldGenerator
+    private let lightingCycle: LightingCycle
 
     init(seed: UInt32 = UInt32.random(in: 0...9999)) {
         var initial = EnvironmentState()
@@ -27,8 +28,10 @@ final class WorldSimulation {
         state = initial
         cameraRig = AutonomousCameraRig(phaseOffset: Double(initial.seed))
         worldGenerator = WorldGenerator(seed: seed)
+        lightingCycle = LightingCycle(seed: seed)
         state.camera = cameraRig.camera(at: 0)
         state.structures = worldGenerator.structures(at: 0)
+        state.lighting = lightingCycle.lighting(at: 0)
     }
 
     /// Steps the world to `timestamp` (seconds, any monotonic clock).
@@ -49,6 +52,7 @@ final class WorldSimulation {
         state.frameIndex &+= 1
         state.camera = cameraRig.camera(at: state.worldTime)
         state.structures = worldGenerator.structures(at: state.worldTime)
+        state.lighting = lightingCycle.lighting(at: state.worldTime)
         return state
     }
 

@@ -36,8 +36,8 @@ constant float kPresenceShift = 1.6f;
 ///
 /// The noise displacement makes this only an approximate (non-Lipschitz)
 /// distance, so callers that march must under-step by a safety factor.
-template <bool kPrecise>
-inline float auralis_structureDistanceImpl(float3 p, StructureData s, constant FrameUniforms& u,
+template <bool kPrecise, bool kSkipFarDetail = true>
+inline float auralis_structureDistanceImpl(float3 p, constant StructureData& s, constant FrameUniforms& u,
                                            texture3d<half> warpField, texture3d<half> detailField) {
     float scale = s.centerScale.w;
     float presence = s.parameters.x;
@@ -67,9 +67,12 @@ inline float auralis_structureDistanceImpl(float3 p, StructureData s, constant F
     d += (1.0f - presence) * kPresenceShift;
 
     // 3. Fine surface detail. |detail| < kDetailBound, so far from the coarse
-    //    surface it cannot matter: skip it and return a conservative bound.
+    //    surface it cannot matter to a MARCH: skip it and return a conservative
+    //    bound. The bound is discontinuous at the threshold, so callers that
+    //    use the distance as a smooth VALUE (ambient occlusion) disable the
+    //    skip; otherwise the threshold's contour shows as a dark line (2.4).
     const float kDetailBound = 0.12f;
-    if (d > kDetailBound * 2.0f) { return (d - kDetailBound) * scale; }
+    if (kSkipFarDetail && d > kDetailBound * 2.0f) { return (d - kDetailBound) * scale; }
     //    Two-octave fBm. A swizzle + offset decorrelates the second octave
     //    (a rotation, as in auralis_fbm, would break the texture's tiling).
     float3 octave1 = q * 1.9f + float3(0.0f, -0.07f * t, 0.0f) + seedOffset;
@@ -84,16 +87,23 @@ inline float auralis_structureDistanceImpl(float3 p, StructureData s, constant F
 }
 
 /// Fast distance to one structure (texture noise): marching, occlusion, particles.
-inline float auralis_structureDistance(float3 p, StructureData s, constant FrameUniforms& u,
+inline float auralis_structureDistance(float3 p, constant StructureData& s, constant FrameUniforms& u,
                                        texture3d<half> warpField, texture3d<half> detailField) {
     return auralis_structureDistanceImpl<false>(p, s, u, warpField, detailField);
+}
+
+/// Distance with continuous detail everywhere (no far-field shortcut), for
+/// lookups whose value is shaded directly, such as ambient occlusion.
+inline float auralis_structureDistanceSmooth(float3 p, constant StructureData& s, constant FrameUniforms& u,
+                                             texture3d<half> warpField, texture3d<half> detailField) {
+    return auralis_structureDistanceImpl<false, false>(p, s, u, warpField, detailField);
 }
 
 /// SDF gradient via the 4-tap tetrahedron method (4 evaluations, not 6).
 /// `h` is the world-space offset; callers widen it with distance so far
 /// surfaces are not shaded with sub-pixel (aliasing) detail.
 template <bool kPrecise>
-inline float3 auralis_structureNormalImpl(float3 p, float h, StructureData s, constant FrameUniforms& u,
+inline float3 auralis_structureNormalImpl(float3 p, float h, constant StructureData& s, constant FrameUniforms& u,
                                           texture3d<half> warpField, texture3d<half> detailField) {
     const float2 k = float2(1.0f, -1.0f);
     return normalize(k.xyy * auralis_structureDistanceImpl<kPrecise>(p + k.xyy * h, s, u, warpField, detailField) +
@@ -103,19 +113,19 @@ inline float3 auralis_structureNormalImpl(float3 p, float h, StructureData s, co
 }
 
 /// Smooth shading normal (analytic noise).
-inline float3 auralis_structureNormal(float3 p, float h, StructureData s, constant FrameUniforms& u,
+inline float3 auralis_structureNormal(float3 p, float h, constant StructureData& s, constant FrameUniforms& u,
                                       texture3d<half> warpField, texture3d<half> detailField) {
     return auralis_structureNormalImpl<true>(p, h, s, u, warpField, detailField);
 }
 
 /// Cheap approximate normal (texture noise) for the particle simulation.
-inline float3 auralis_structureNormalFast(float3 p, StructureData s, constant FrameUniforms& u,
+inline float3 auralis_structureNormalFast(float3 p, constant StructureData& s, constant FrameUniforms& u,
                                           texture3d<half> warpField, texture3d<half> detailField) {
     return auralis_structureNormalImpl<false>(p, 0.0025f, s, u, warpField, detailField);
 }
 
 /// World-space bounding radius of a structure (see kOrganismBoundingRadius).
-inline float auralis_structureBoundingRadius(StructureData s) {
+inline float auralis_structureBoundingRadius(constant StructureData& s) {
     return kOrganismBoundingRadius * s.centerScale.w;
 }
 

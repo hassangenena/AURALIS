@@ -227,3 +227,67 @@ Up to four depth planes appear at once: anchor, satellites, a mid-distance form 
 - Every structure uses the same material. Per-structure materials come in 2.4.
 - In rare alignments the domain warp could push the anchor's surface slightly past its bounding radius. This predates 2.3 and hasn't been observed.
 - The faint dark curve inside the body (noted earlier) remains, for 2.4.
+
+## 2026-12-11: Milestone 2.4, materials and lighting (TD-014)
+
+### What was done
+- **`LightingCycle` (Engine):** a pure function of seed and time, like `WorldGenerator`.
+  - **Five palette moods:** Abyss (the original look), Dusk, Grotto, Ember and Glacier. Each sets the key, fill and back-light colours, sky, haze, halo, particle tints, body colours, iridescent film phase and an emissive accent.
+  - **Timing:** a mood holds for about 5 minutes, then crossfades over 110 s into the next. Consecutive moods always differ, and every mood appears within five segments.
+  - **Key light:** orbits the world once every 25 minutes and rises and falls between 0.62 and 1.02 rad elevation (period ~16 min), so it always lights from above.
+- **Material families:** each structure gets a family and a tint from `WorldGenerator`. They change only when its slot is reborn while invisible. The anchor is always pearl.
+
+  | Family | Look | Most common in |
+  |---|---|---|
+  | Pearl | Soft, translucent, pearlescent sheen (the Phase 2 material) | Distant and middle layers; the anchor |
+  | Glass | Dark clear body, glowing thin edges, sharp highlights, vivid film | Satellites |
+  | Velvet | Dense and matte, deep terminator, soft grazing sheen | Distant layer |
+  | Luminous | Translucent, with slowly drifting and pulsing bioluminescent veins | Satellites |
+
+- **`Materials` (Rendering):** turns a family, a tint and the palette into a `SurfaceMaterial` (96 bytes), and the lighting state into `SceneLighting` (160 bytes, inside `FrameUniforms`).
+- **Shaders:** one branch-free shading model covers every family; the CPU zeroes the terms a family doesn't use. The background, halo and particle colours now come from the palette.
+- **Regression guard:** pearl under the Abyss mood reproduces the previous material constants exactly (tested).
+
+### Problems found and fixed
+1. **The "faint dark curve inside the body" (open since 2.2) had two causes:**
+   - **AO contour.** The distance function skips surface detail when far from the coarse surface, and the bound it returns there is discontinuous. The one-sample ambient occlusion sits right at that threshold, so its contour showed as a dark line. AO now uses a smooth variant (`auralis_structureDistanceSmooth`), which costs no measurable time.
+   - **Lobe-silhouette crease.** A debug render marking rays that ran out of steps showed rays grazing a front lobe creeping along its edge until the 56-step budget ran out, so the background showed through the crease behind it. Steps are now at least 0.003 × distance (about one pixel's footprint). The crease marks disappeared; the remaining exhausted rays are outer-silhouette misses, which correctly show the halo.
+2. **First-pass materials:** velvet read as chalky (flat, low contrast), luminous patches looked like stickers, and glass was too close to pearl. Retuned: velvet has a deeper terminator, luminous uses thin veins with a soft aura, and glass gets a darker body plus thin-edge transmission.
+3. **The Grotto mood's iridescence turned yellow-green;** its film phase was retuned toward teal.
+
+### Measurements (1080×675)
+
+| | Offscreen (full clock, 8 alternating runs) | Live GPU | GPU utilization | CPU | Memory |
+|---|---|---|---|---|---|
+| 2.3 | ~4.5 ms median | 7.5–8.4 ms | ~30% | ~6% | ~65 MB |
+| **2.4** | **~4.9 ms median** | **8.1–8.4 ms** | **~33%** | ~6% | ~65 MB |
+
+The extra ~0.3–0.4 ms is the richer per-pixel shading. Profiling ruled out the other suspects:
+- the smooth AO: no change when reverted;
+- the minimum step: no change when reverted;
+- copying the larger structure record: passing it by `constant` reference (kept) helped only slightly.
+
+This stays within the ~10 ms budget.
+
+### Tests: 40 of 40 pass (8 new)
+- **Lighting:**
+  - deterministic;
+  - continuous: no colour moves more than 0.004 and the key light no more than 0.002 rad per 0.25 s, over an hour for 6 seeds;
+  - always in range: the key light is above the horizon and the sky stays dark;
+  - moods always change between segments and all appear.
+- **Generator:** a structure never changes material while visible (added to the no-pop test), and all families appear across seeds.
+- **Rendering:**
+  - every pair of families renders differently;
+  - only luminous emits;
+  - a palette change shifts the frame's colour balance;
+  - pearl under Abyss equals the Phase 2 material;
+  - layout guards for the new structs.
+
+### Visual check
+Offscreen renders of the anchor in each family, the world under each of the five moods, and the live cycle for seed 27.
+
+### Known issues and limits
+- **Not watched live over a mood crossfade or a full life cycle.** The live check covered performance only.
+- Ember pairs warm light with a cool blue sheen. It's intentional contrast, but worth judging live.
+- A faint, natural occlusion edge remains where a lobe overlaps another. It's geometry, not the step-budget artefact.
+- Structures still often sit near the frame edges (2.6).

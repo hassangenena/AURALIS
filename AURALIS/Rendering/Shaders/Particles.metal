@@ -87,7 +87,7 @@ kernel void auralis_particleUpdate(device Particle* particles [[buffer(0)]],
     float distance = 1e5f;
     int count = min(u.structureCount, kAuralisMaxStructures);
     for (int i = 0; i < count; ++i) {
-        StructureData s = structures[i];
+        constant StructureData& s = structures[i];
         float reach = auralis_structureBoundingRadius(s) + kInfluence;
         if (length_squared(position - s.centerScale.xyz) > reach * reach) { continue; }
         float structureDistance = auralis_structureDistance(position, s, u, warpField, detailField);
@@ -169,9 +169,9 @@ vertex ParticleVertexOut auralis_particleVertex(const device Particle* particles
     float speed = length(particle.velocityAge.xyz);
     float motion = 0.55f + 0.45f * smoothstep(0.03f, 0.25f, speed);
 
-    // Per-particle tint in the scene's palette: deep teal to pale aqua.
+    // Per-particle tint within the current palette's particle range.
     float tint = auralis_hash33(float3(float(index), 5.0f, 9.0f)).x * 0.5f + 0.5f;
-    float3 color = mix(float3(0.20f, 0.48f, 0.62f), float3(0.62f, 0.80f, 0.88f), tint * tint);
+    float3 color = mix(u.lighting.particleDeep, u.lighting.particlePale, tint * tint);
     out.color = color * fade * motion * sizeEnergy * 0.65f * u.particleBrightness;
     return out;
 }
