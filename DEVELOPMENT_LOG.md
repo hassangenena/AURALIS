@@ -811,3 +811,17 @@ Six new `VisualTarget`s with routes in `MappingConfiguration.standard`, followin
 ### Known issues
 - Saturation and differences between quiet and loud tracks are still untreated: that is tuning (4.4).
 
+## 2026-12-11 — Milestone 4.3: expressive reactions, tried and removed
+
+Built layer B (spec §4.4): short reactions (light pulse, swell of the forms, particle scatter) on significant musical moments, fed every analyzer frame so no onset falls between render frames.
+
+### Iterations, each tried live with the owner's music
+1. **Novelty events** (onset + loudness rise + flux excess, adaptive threshold, refractory time, per-minute budget): "not that often, sometimes random, too subtle".
+2. **Novelty relative to the song's typical onset, stronger gains:** still felt random. The owner asked for reactions at the start of a bar, with the kick.
+3. **Kick, tempo and bar tracker** (low-band rise, autocorrelation tempo, phase-locked beat grid, downbeat learned from accents): pulse on each downbeat kick. Locked live at 154 BPM. "Too late to the kick".
+4. **Predicted downbeats**, pulse started 0.12 s ahead to cover analysis, feed, render and display delay: "on the kick now", but too often.
+5. **Every fourth bar**, with big moments still accenting the next downbeat.
+
+### Outcome
+The owner decided against the feature: "i do not like this feature remove it". All 4.3 changes were reverted to the 4.2 commit and saved in git stash `4.3 expressive reactions`. Tests: 122 of 122 pass after the revert; Release and Debug build. This is a deliberate departure from spec §4.4, recorded in TD-020.
+
