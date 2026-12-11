@@ -33,7 +33,10 @@ struct AudioDebugView: View {
                             AudioDebugLabels(snapshot: model.snapshot)
                         }
                         .frame(height: AudioDebugLayout.height)
-                        AudioDebugValues(snapshot: model.snapshot)
+                        HStack(alignment: .top, spacing: 28) {
+                            AudioDebugValues(snapshot: model.snapshot)
+                            BehaviorDebugView(output: appState.behaviorOutput)
+                        }
                     }
                 }
                 .onChange(of: isFrozen, initial: true) { model.isFrozen = isFrozen }
@@ -43,7 +46,7 @@ struct AudioDebugView: View {
                 AudioDebugOffView { appState.setAudioEnabled(true) }
             }
         }
-        .frame(minWidth: 680, minHeight: 780)
+        .frame(minWidth: 1000, minHeight: 820)
     }
 }
 
@@ -54,6 +57,7 @@ struct AudioDebugContent: View {
     let trace: TraceFrames
     let isAudioEnabled: Bool
     @Binding var isFrozen: Bool
+    var behavior: BehaviorOutput?
 
     var body: some View {
         if isAudioEnabled {
@@ -64,7 +68,10 @@ struct AudioDebugContent: View {
                     AudioDebugLabels(snapshot: snapshot)
                 }
                 .frame(height: AudioDebugLayout.height)
-                AudioDebugValues(snapshot: snapshot)
+                HStack(alignment: .top, spacing: 28) {
+                    AudioDebugValues(snapshot: snapshot)
+                    BehaviorDebugView(output: behavior)
+                }
             }
             .padding(16)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -238,3 +245,85 @@ struct FeatureTable: View {
         }
     }
 }
+
+// MARK: - Behaviour
+
+/// What the BehaviorEngine does with the audio (4.4): presence, where each
+/// signal sits in its recent range, and every target's offset against its
+/// limits. Refreshed with the rest of the text at 4 Hz.
+struct BehaviorDebugView: View {
+    let output: BehaviorOutput?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text("Behaviour").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            if let output {
+                HStack(alignment: .top, spacing: 24) {
+                    Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 3) {
+                        GridRow {
+                            Text("Signal"); Text("In recent range")
+                        }
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        GridRow {
+                            Text("presence")
+                            LevelBar(value: output.presence, range: 0...1)
+                        }
+                        .font(.caption)
+                        ForEach(Array(AudioSignal.allCases.enumerated()), id: \.offset) { index, signal in
+                            GridRow {
+                                Text(signal.rawValue)
+                                LevelBar(value: output.signalLevels[index], range: 0...1)
+                            }
+                            .font(.caption)
+                        }
+                    }
+                    Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 3) {
+                        GridRow {
+                            Text("Target"); Text("Offset"); Text("")
+                        }
+                        .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                        ForEach(VisualTarget.allCases, id: \.self) { target in
+                            GridRow {
+                                Text(target.rawValue)
+                                Text(String(format: "%+.2f", output[target])).monospacedDigit()
+                                    .gridColumnAlignment(.trailing)
+                                LevelBar(value: output[target], range: target.range)
+                            }
+                            .font(.caption)
+                        }
+                    }
+                }
+            } else {
+                Text("Environment not running").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// A small horizontal bar: filled from zero (or the range's start, if zero
+/// is outside it) to `value`, over `range`.
+struct LevelBar: View {
+    let value: Float
+    let range: ClosedRange<Float>
+
+    var body: some View {
+        GeometryReader { geometry in
+            let origin = position(min(max(0, range.lowerBound), range.upperBound), width: geometry.size.width)
+            let end = position(value, width: geometry.size.width)
+            ZStack(alignment: .leading) {
+                Capsule().fill(.quaternary)
+                Rectangle().fill(Color.accentColor)
+                    .frame(width: max(abs(end - origin), 1))
+                    .offset(x: min(origin, end))
+            }
+            .clipShape(Capsule())
+        }
+        .frame(width: 90, height: 6)
+    }
+
+    private func position(_ v: Float, width: CGFloat) -> CGFloat {
+        let span = max(range.upperBound - range.lowerBound, 1e-6)
+        return CGFloat((min(max(v, range.lowerBound), range.upperBound) - range.lowerBound) / span) * width
+    }
+}
+

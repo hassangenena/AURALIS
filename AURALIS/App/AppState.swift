@@ -51,6 +51,10 @@ final class AppState {
     @ObservationIgnored private let audioLogger = Logger(subsystem: "local.auralis.AURALIS", category: "Audio")
     nonisolated static let audioEnabledKey = "audioAnalysisEnabled"
 
+    /// The BehaviorEngine's latest output, for the debug window (4.4); nil
+    /// before the environment starts.
+    var behaviorOutput: BehaviorOutput? { simulation?.behaviorOutput }
+
     /// Builds the GPU stack and shows the environment on the desktop.
     func start() {
         guard desktopManager == nil else { return }

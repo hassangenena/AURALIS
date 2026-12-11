@@ -17,6 +17,17 @@ enum AudioSignal: String, Codable, CaseIterable, Sendable {
     /// Energy variation: how much loudness is moving over the last seconds.
     case energyVariation
 
+    /// Smallest spread the adaptive normalizer assumes (signal units), so
+    /// a nearly steady signal is not blown up into full swings (4.4).
+    var minimumSpread: Float {
+        switch self {
+        case .loudness: 2.0
+        case .subBass, .bass, .lowMid, .mid, .highMid, .high: 0.04
+        case .brightness, .energyVariation: 0.03
+        case .flux: 0.02
+        }
+    }
+
     func value(in features: AudioFeatures) -> Float {
         switch self {
         case .subBass: features.bands.subBass
@@ -70,16 +81,17 @@ enum VisualTarget: String, Codable, CaseIterable, Sendable {
     /// Whether the offset is added to the base value instead of scaling it.
     var isAdditive: Bool { self == .colorTemperature || self == .cameraFloat }
 
-    /// Allowed offsets. Kept modest on purpose: the environment should feel
-    /// like it adapts to the music, not like it is driven by it.
+    /// Allowed offsets. Modest so the environment adapts to the music rather
+    /// than being driven by it; widened in 4.4 (light, glow, deformation,
+    /// particles) after the response proved too subtle live.
     var range: ClosedRange<Float> {
         switch self {
         case .evolutionSpeed: -0.1...0.35
-        case .deformation: -0.2...0.8
-        case .particleFlow: -0.2...1.2
-        case .particleBrightness: -0.2...0.6
-        case .exposure: -0.1...0.25
-        case .bloom: -0.2...0.6
+        case .deformation: -0.3...1.3
+        case .particleFlow: -0.3...2.0
+        case .particleBrightness: -0.3...1.0
+        case .exposure: -0.15...0.45
+        case .bloom: -0.3...1.1
         // Above ~+0.45 the warped surface outruns the marcher's safety
         // factor and the bounding sphere; keep well inside.
         case .structureWarp: -0.1...0.4
@@ -116,6 +128,20 @@ struct MappingConfiguration: Codable, Equatable, Sendable {
     /// slowly it lets go after the music stops (seconds).
     var presenceAttack: Double = 2.0
     var presenceRelease: Double = 6.0
+    /// Adaptive normalization (4.4): share of each route's input that is
+    /// the signal relative to its own recent range rather than its absolute
+    /// level. 0 = absolute only (loud masters pin routes at full, quiet
+    /// tracks barely move them); 1 = relative only (every track looks
+    /// equally intense). 0.5 keeps both the track's overall level and its
+    /// dynamics.
+    /// 0.7: live, 0.5 made the song's own dynamics too subtle to notice.
+    var adaptation: Float = 0.7
+    /// Seconds of history the normalizer adapts over (10: a chorus or a
+    /// breakdown stands out against the passage before it).
+    var adaptationTime: Double = 10
+    /// Offsets ease into their limits from this fraction of the range on
+    /// (4.4), instead of stopping flat at a hard clamp.
+    var saturationKnee: Float = 0.7
 
     /// Starting hypotheses (spec §4.3), at the speeds §4.2 asks for:
     /// large-scale geometry slow, lighting moderate, particles quick.
@@ -125,9 +151,9 @@ struct MappingConfiguration: Codable, Equatable, Sendable {
                      curve: ResponseCurve(lower: 0.15, upper: 0.85, gamma: 1.3), amount: 0.35, attack: 2.5, release: 6.0),
         // Bass and sub-bass deepen the surface deformation, slowly.
         MappingRoute(source: .subBass, target: .deformation,
-                     curve: ResponseCurve(lower: 0.1, upper: 0.8, gamma: 1.2), amount: 0.25, attack: 1.5, release: 4.0),
+                     curve: ResponseCurve(lower: 0.1, upper: 0.8, gamma: 1.2), amount: 0.45, attack: 1.5, release: 4.0),
         MappingRoute(source: .bass, target: .deformation,
-                     curve: ResponseCurve(lower: 0.1, upper: 0.8, gamma: 1.2), amount: 0.25, attack: 1.2, release: 3.5),
+                     curve: ResponseCurve(lower: 0.1, upper: 0.8, gamma: 1.2), amount: 0.45, attack: 1.2, release: 3.5),
         // Bass: the forms expand a little with sustained bass, and contract
         // back when it thins (phrases, not beats).
         MappingRoute(source: .bass, target: .expansion,
@@ -158,24 +184,24 @@ struct MappingConfiguration: Codable, Equatable, Sendable {
         // Overall loudness: a little more light and glow, moderately fast,
         // and a gently quicker world, very slowly.
         MappingRoute(source: .loudness, target: .exposure,
-                     curve: ResponseCurve(lower: -50, upper: -10, gamma: 1.0), amount: 0.15, attack: 0.8, release: 2.5),
+                     curve: ResponseCurve(lower: -50, upper: -10, gamma: 1.0), amount: 0.27, attack: 0.8, release: 2.5),
         MappingRoute(source: .loudness, target: .bloom,
-                     curve: ResponseCurve(lower: -45, upper: -10, gamma: 1.3), amount: 0.35, attack: 0.6, release: 2.0),
+                     curve: ResponseCurve(lower: -45, upper: -10, gamma: 1.3), amount: 0.63, attack: 0.6, release: 2.0),
         MappingRoute(source: .loudness, target: .evolutionSpeed,
                      curve: ResponseCurve(lower: -50, upper: -10, gamma: 1.0), amount: 0.25, attack: 4.0, release: 8.0),
         // Highs make the fine particle field busier and brighter, quickly.
         MappingRoute(source: .high, target: .particleFlow,
-                     curve: ResponseCurve(lower: 0.05, upper: 0.7, gamma: 0.9), amount: 0.6, attack: 0.25, release: 1.2),
+                     curve: ResponseCurve(lower: 0.05, upper: 0.7, gamma: 0.9), amount: 1.08, attack: 0.25, release: 1.2),
         MappingRoute(source: .highMid, target: .particleFlow,
-                     curve: ResponseCurve(lower: 0.05, upper: 0.7, gamma: 1.0), amount: 0.3, attack: 0.3, release: 1.2),
+                     curve: ResponseCurve(lower: 0.05, upper: 0.7, gamma: 1.0), amount: 0.54, attack: 0.3, release: 1.2),
         MappingRoute(source: .high, target: .particleBrightness,
-                     curve: ResponseCurve(lower: 0.05, upper: 0.7, gamma: 1.0), amount: 0.35, attack: 0.3, release: 1.5),
+                     curve: ResponseCurve(lower: 0.05, upper: 0.7, gamma: 1.0), amount: 0.63, attack: 0.3, release: 1.5),
         // Spectral flux (how much the music is changing) adds visual activity.
         MappingRoute(source: .flux, target: .particleFlow,
-                     curve: ResponseCurve(lower: 0.05, upper: 0.6, gamma: 1.0), amount: 0.3, attack: 0.2, release: 1.0),
+                     curve: ResponseCurve(lower: 0.05, upper: 0.6, gamma: 1.0), amount: 0.54, attack: 0.2, release: 1.0),
         // A bright spectrum lifts the light a touch.
         MappingRoute(source: .brightness, target: .exposure,
-                     curve: ResponseCurve(lower: 0.3, upper: 0.8, gamma: 1.0), amount: 0.06, attack: 1.5, release: 3.0),
+                     curve: ResponseCurve(lower: 0.3, upper: 0.8, gamma: 1.0), amount: 0.108, attack: 1.5, release: 3.0),
     ])
 }
 

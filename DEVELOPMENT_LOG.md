@@ -825,3 +825,21 @@ Built layer B (spec §4.4): short reactions (light pulse, swell of the forms, pa
 ### Outcome
 The owner decided against the feature: "i do not like this feature remove it". All 4.3 changes were reverted to the 4.2 commit and saved in git stash `4.3 expressive reactions`. Tests: 122 of 122 pass after the revert; Release and Debug build. This is a deliberate departure from spec §4.4, recorded in TD-020.
 
+## 2026-12-11 — Milestone 4.4: tuning the continuous response
+
+### Done
+- **Adaptive normalization:** `SignalNormalizer` per audio signal; routes blend the signal's position in its recent range with its absolute level (`adaptation` 0.7, `adaptationTime` 10 s).
+- **Soft limits:** `softClamp` replaces the hard clamp on summed offsets.
+- **Stronger response:** light, glow, deformation and particle route amounts ×1.8, their ranges widened (exposure to +0.45, bloom +1.1, deformation +1.3, particle flow +2.0, particle light +1.0).
+- **Behaviour view** in the audio debug window: presence, signal levels in their recent range, every target's offset as a bar against its limits. Window minimum size now 1000 × 820.
+
+### Tests: 127 of 127 pass (5 new)
+Normalizer centring and spread floor; soft limit monotone, continuous and bounded; a loud master moving above the bass curves keeps a deformation swing (0.088 at the first setting) where absolute-only stays pinned (0.000); quiet tracks respond more than absolute-only but less than loud ones; a pause does not reset what was learned. Debug window render includes the behaviour panel; every target at its new limit still renders cleanly.
+
+### Live check (Release, the owner's music)
+First setting (50/50, 20 s): loud track deformation +0.41–0.46, quiet track +0.20; within a song almost no movement. The owner: "the difference is so subtle i dont feel it". After strengthening (70/30, 10 s, ±1.5 spreads, larger amounts): "About right".
+
+### Known issues
+- Part of the first live session ran with the desktop covered (renderer idle, behaviour frozen), as designed.
+- The mapping is still not exposed in settings (Phase 5).
+
