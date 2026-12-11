@@ -52,6 +52,8 @@ final class AudioCaptureController: @unchecked Sendable {
     private let controlQueue = DispatchQueue(label: "local.auralis.audio.control", qos: .userInitiated)
     private let ioQueue = DispatchQueue(label: "local.auralis.audio.io", qos: .userInteractive)
     private let shared = Mutex(Snapshot())
+    /// Recent frames for the debug view (milestone 3.3): 12 s at 48 kHz.
+    private let history = Mutex(AudioFeatureHistory(capacity: 560))
     private let logger = Logger(subsystem: "local.auralis.AURALIS", category: "Audio")
 
     // controlQueue-confined.
@@ -86,6 +88,12 @@ final class AudioCaptureController: @unchecked Sendable {
     private static let queueKey = DispatchSpecificKey<Void>()
 
     func snapshot() -> Snapshot { shared.withLock { $0 } }
+
+    /// Frames analysed after `sequence` (oldest first) and the newest
+    /// sequence number, for readers that want every frame (the debug view).
+    func frames(after sequence: Int) -> (frames: [AudioFramePair], latest: Int) {
+        history.withLock { ($0.frames(after: sequence), $0.latestSequence) }
+    }
 
     /// Starts capture. Returns at once; failures show in `snapshot().state`.
     func start() {
@@ -132,6 +140,7 @@ final class AudioCaptureController: @unchecked Sendable {
             lastPlaybackCheck = -.infinity
             otherAudioPlaying = false
             previousOnsetStrength = 0
+            history.withLock { $0.removeAll() }
             shared.withLock { $0 = Snapshot(state: .stopped) }
         }
     }
@@ -150,13 +159,16 @@ final class AudioCaptureController: @unchecked Sendable {
         guard let analyzer else { return }
         var latestRaw: AudioFeatures?
         var latestSmoothed: AudioFeatures?
+        var pairs: [AudioFramePair] = []
         var frames = 0
         var onsets = 0
         let hasSignal = AudioBufferReader.feed(buffers, format: format, into: analyzer) { features in
             latestRaw = features
             if features.onsetStrength >= 0.5, previousOnsetStrength < 0.5 { onsets += 1 }
             previousOnsetStrength = features.onsetStrength
-            latestSmoothed = smoothing.update(features, dt: analyzer.frameInterval)
+            let smoothed = smoothing.update(features, dt: analyzer.frameInterval)
+            latestSmoothed = smoothed
+            pairs.append(AudioFramePair(raw: features, smoothed: smoothed))
             frames += 1
         }
         let chunkFrames = Double(buffers.pointee.mBuffers.mDataByteSize) / Double(max(format.mBytesPerFrame, 1))
@@ -172,6 +184,9 @@ final class AudioCaptureController: @unchecked Sendable {
         let state: State = (lastSignalTime == nil && otherAudioPlaying && silentFor >= Self.denialSuspicionSeconds)
             ? .likelyDenied : .running
 
+        if !pairs.isEmpty {
+            history.withLock { history in for pair in pairs { history.append(pair) } }
+        }
         shared.withLock { snapshot in
             if case .failed = snapshot.state { return }
             snapshot.state = state

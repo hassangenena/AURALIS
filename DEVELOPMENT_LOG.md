@@ -632,3 +632,54 @@ Success criterion (spec): the app shows reliable, real-time audio feature measur
 - A live Release measurement waits for 3.4: every new build needs the permission granted again.
 - The running app is the build from before the vectorizing change. That change is covered by the down-mix, chunking and non-finite-input tests, not re-checked live.
 
+## 2026-12-11: Milestone 3.3, audio debug window
+
+### What was done
+- **`AudioFeatureHistory`:** a ring of the last 560 frames (12 s), raw and smoothed, with sequence numbers. The capture controller appends every analysis frame. `frames(after:)` returns only unseen frames, so traces contain every frame (~47 per second), independent of the redraw rate.
+- **`AudioDebugModel`:** pulls new frames on each tick and keeps 10 s. Freeze keeps consuming frames, so unfreezing resumes at "now". A capture restart (sequence reset) clears the traces and refetches. It is deliberately not `@Observable` (see problem 3).
+- **The window** (`AudioDebugView`, a SwiftUI `Window`):
+  - **Header:** state, format, frame count, time since signal, Freeze.
+  - **Six band meters:** smoothed bar, raw line, dBFS.
+  - **10 s traces**, raw grey and smoothed accent: loudness (−72…0 dBFS), brightness with the centroid in Hz, flux with onset-strength bars and the transient pulse, energy variation (0…1), dynamic range (0…40 dB).
+  - **Table:** raw and smoothed values of every feature.
+  - **Off state:** a button to turn analysis on.
+- **How it renders:**
+  - Meters and traces are Core Animation shape layers in an AppKit view (`AudioShapesNSView`) with its own 30 Hz timer.
+  - All text (header, labels, table) is SwiftUI on one 4 Hz `TimelineView`.
+  - The geometry is computed in one place (`AudioTraceGeometry`). The live view hands it to shape layers; the offline render strokes it with Core Graphics.
+  - Nothing runs while the window is closed.
+- **Menu:** **Audio Debug…** (⌘D) opens the window and brings the app forward (it is a menu bar agent).
+- **Launch behaviour:** the window is suppressed at launch, so macOS can't restore it on its own. `--args -openAudioDebug YES` presents it, for development.
+
+### Problems found and fixed
+1. **Traces lost the first frames after a capture restart:** the model cleared them but didn't refetch from sequence 0. Fixed and tested.
+2. **Labels overlapped the lines** in the offline render. Traces now reserve a label strip. The energy-variation scale is now 0…1 and the dynamic-range scale 0…40 dB, since 0…2 and 0…60 left typical music as a flat line.
+3. **Render loop at 110% CPU** (first live run): the model was `@Observable` and updated inside `body`, so each update scheduled another redraw immediately. SwiftUI also compared ~470-frame arrays field by field on every pass. The model is now unobserved, and frames travel in `TraceFrames`, which compares by version.
+4. **The window was expensive even without the loop.** All Release CPU figures are with the test signal playing:
+
+   | Version | Window open | Window closed |
+   |---|---|---|
+   | 30 Hz SwiftUI `TimelineView` + `Canvas` | 31% | 7.1% |
+   | Core Graphics `draw(_:)` (automatic 16-bit float backing store) | 429% (four cores) | |
+   | Core Graphics `draw(_:)`, 8-bit layer | 40% | |
+   | Core Animation shape layers, text at 4 Hz (final) | 22–24% | |
+
+   - SwiftUI version: profiling showed per-frame text resolution and view-graph work.
+   - Core Graphics `draw(_:)` with the backing store AppKit chose: profiling showed `vCGCompositeConstMask_ARGB16F`, CPU compositing into a float buffer.
+   - With an 8-bit layer: CPU rasterization of the whole Retina view every frame.
+   - The final version: the remaining cost is Core Animation committing ~2,000 path points 30 times a second, plus the 4 Hz text.
+   - It is acceptable for a debug window that runs only while open. If it ever matters, the next step is lowering the trace rate or the point count.
+5. **The analyzer speed test failed under machine load** (Spotlight indexing at ~180% CPU). It now measures the test thread's CPU time instead of wall time.
+
+### Tests: 99 of 99 pass (9 new)
+- **History:** incremental reads in order; wrap-around keeps the newest; reset restarts sequences.
+- **Model:** trims to 10 s; freeze holds and resumes at now, without bumping the version while frozen; restart clears and refetches.
+- **Offline window render:** `ImageRenderer` with real analyzer output (tones, clicks, noise), and the off state.
+- **Live shape layers:** rendered with `CALayer.render(in:)`; the meter bars sit at the bottom, so the layers aren't flipped.
+- Setting `TEST_RUNNER_AURALIS_RENDER_DIR` writes both PNGs for inspection.
+
+### Live check (Release, test signal)
+- Window open: the menu toggle, capture, traces and values all update.
+- The log matches the earlier 3.2 figures (−25.5 dBFS tones in the right bands; onsets at tone changes and clicks).
+- **Not verified by me: how the live window looks on screen.** The screenshot tool can't reach a menu bar app run from the build folder. The live layers were checked by rendering them in a test.
+

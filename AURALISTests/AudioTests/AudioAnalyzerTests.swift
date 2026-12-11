@@ -136,12 +136,18 @@ struct AudioAnalyzerTests {
         let minute = TestSignals.noise(seconds: 60)
         let analyzer = try AudioAnalyzer(sampleRate: TestSignals.sampleRate)
         var count = 0
-        let clock = ContinuousClock()
-        let elapsed = clock.measure {
-            minute.withUnsafeBufferPointer { analyzer.process(mono: $0) { _ in count += 1 } }
+        // CPU time of this thread, not wall time: other processes (e.g.
+        // Spotlight indexing) must not fail the test.
+        func threadCPUSeconds() -> Double {
+            var time = timespec()
+            clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time)
+            return Double(time.tv_sec) + Double(time.tv_nsec) / 1e9
         }
+        let start = threadCPUSeconds()
+        minute.withUnsafeBufferPointer { analyzer.process(mono: $0) { _ in count += 1 } }
+        let cpu = threadCPUSeconds() - start
         #expect(count == minute.count / 1024)
-        #expect(elapsed < .seconds(6), "took \(elapsed)")
+        #expect(cpu < 6, "took \(cpu) s of CPU")
     }
 }
 

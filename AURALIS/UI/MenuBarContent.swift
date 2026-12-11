@@ -4,6 +4,7 @@ import SwiftUI
 /// Settings, quality presets, audio and display selection arrive in later phases.
 struct MenuBarContent: View {
     let appState: AppState
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Text("AURALIS — \(appState.status.label)")
@@ -29,6 +30,12 @@ struct MenuBarContent: View {
 
         Toggle("Audio Analysis", isOn: Binding(get: { appState.isAudioEnabled },
                                                set: { appState.setAudioEnabled($0) }))
+        Button("Audio Debug…") {
+            openWindow(id: AudioDebugView.windowID)
+            // A menu bar agent isn't frontmost; bring the window forward.
+            NSApplication.shared.activate()
+        }
+        .keyboardShortcut("d")
         if appState.isAudioEnabled {
             Text(audioLine)
             if appState.audio.state == .likelyDenied {

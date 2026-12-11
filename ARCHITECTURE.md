@@ -50,6 +50,11 @@ The organism's distance function lives in `Shaders/Organism.h`, so the ray-march
   - All three are source-independent and single-threaded (owned by the capture queue).
   - 3.2, done: `AudioSource` (protocol) ← `SystemAudioTap` (Core Audio process tap + private aggregate device, TD-019). `AudioCaptureController` owns a control queue (start/stop/device changes) and an IO queue (delivery → `AudioBufferReader` → analyzer → smoothing), and publishes a `Snapshot` under a `Mutex`.
   - `AppState` owns the controller, persists the on/off choice, and polls the snapshot at 4 Hz for the menu and a 2 s log line.
+  - 3.3, done: the controller also keeps the last 12 s of frames (raw and smoothed) in an `AudioFeatureHistory` ring with sequence numbers. `AudioDebugModel` pulls only unseen frames on each redraw.
+  - `AudioDebugView` (a SwiftUI `Window` opened from the menu) is independent of the Metal renderer and runs only while open.
+    - Meters and traces: `AudioShapesNSView`, Core Animation shape layers fed by `AudioTraceGeometry` on a 30 Hz timer.
+    - Text: SwiftUI, refreshed at 4 Hz.
+  - `AudioDebugContent` composes the same pieces from plain data (shapes via Core Graphics), so tests render it offline.
 - **Phase 4:** a `BehaviorEngine` between `AudioFeatures` and `EnvironmentState`.
 - **Phase 5:** `DesktopManager` manages one window per display, all sharing one `WorldSimulation` and `RenderContext`.
 

@@ -11,5 +11,14 @@ struct AuralisApp: App {
             MenuBarContent(appState: appDelegate.appState)
         }
         .menuBarExtraStyle(.menu)
+
+        Window("AURALIS Audio Debug", id: AudioDebugView.windowID) {
+            AudioDebugView(appState: appDelegate.appState)
+        }
+        .defaultSize(width: 720, height: 800)
+        .windowResizability(.contentMinSize)
+        // A menu bar agent shouldn't open windows by itself at launch. For
+        // development, `--args -openAudioDebug YES` opens this one.
+        .defaultLaunchBehavior(UserDefaults.standard.bool(forKey: "openAudioDebug") ? .presented : .suppressed)
     }
 }
