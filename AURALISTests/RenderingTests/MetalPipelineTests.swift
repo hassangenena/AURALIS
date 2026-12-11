@@ -16,9 +16,9 @@ struct MetalPipelineTests {
 
     @Test func frameUniformsLayoutMatchesMetal() {
         // 64 (matrix) + 64 (4 × float3) + 8 (float2) + 44 (11 scalars) = 180, padded to 16 → 192,
-        // then the 160-byte SceneLighting → 352.
-        #expect(MemoryLayout<SceneLighting>.stride == 160)
-        #expect(MemoryLayout<FrameUniforms>.stride == 352)
+        // then SceneLighting: 10 float3 (160) + atmosphere float4 (16) + 3 shadow casters (48) = 224 → 416.
+        #expect(MemoryLayout<SceneLighting>.stride == 224)
+        #expect(MemoryLayout<FrameUniforms>.stride == 416)
         // Six float4s.
         #expect(MemoryLayout<SurfaceMaterial>.stride == 96)
         // Six float4s plus the material; the scene and particle passes upload arrays of these.
@@ -184,6 +184,79 @@ struct MetalPipelineTests {
         #expect(m.emission == .zero)
         #expect(m.response == SIMD4(48, 0.45, 0, 1))
         #expect(m.optics == .zero)
+    }
+
+    // MARK: Atmosphere (milestone 2.5)
+
+    /// A middle-layer form straight ahead of the t = 0 camera, ~20 units away.
+    private var distantForm: StructureState {
+        StructureState(layer: .middle, slot: 3, center: SIMD3(0, 0.6, -15), scale: 1.2,
+                       presence: 1, seed: 5, detail: 1, lobeSpread: 1, material: .pearl, tint: 0)
+    }
+
+    private func lighting(density: Float, scattering: Float) -> LightingState {
+        var lighting = LightingState.initial
+        lighting.palette.fogDensity = density
+        lighting.palette.scattering = scattering
+        return lighting
+    }
+
+    @Test func denserFogHidesDistantForms() throws {
+        // How many pixels the distant form changes, against an empty frame,
+        // under thin and thick fog: thick fog must hide much more of it.
+        func visiblePixels(density: Float) throws -> Int {
+            let light = lighting(density: density, scattering: 0)
+            let empty = try render(worldTime: 0, structures: [], particleBrightness: 0, lighting: light)
+            let withForm = try render(worldTime: 0, structures: [distantForm], particleBrightness: 0, lighting: light)
+            var count = 0
+            for i in stride(from: 0, to: empty.count, by: 4) {
+                var largest = 0
+                for channel in 0..<3 {
+                    largest = max(largest, abs(Int(empty[i + channel]) - Int(withForm[i + channel])))
+                }
+                if largest > 6 { count += 1 }
+            }
+            return count
+        }
+        let thin = try visiblePixels(density: 0.02)
+        let thick = try visiblePixels(density: 0.5)
+        #expect(thin > 50, "the form should show through thin fog (\(thin) pixels)")
+        #expect(thick < thin / 2, "thick fog should hide it (\(thick) vs \(thin) pixels)")
+    }
+
+    @Test func fogScattersTheKeyLight() throws {
+        // Key light shining from behind the scene toward the camera: forward
+        // scattering must brighten the frame, most strongly toward the light.
+        var dark = lighting(density: 0.07, scattering: 0)
+        dark.keyDirection = simd_normalize(SIMD3(0, 0.45, -1))
+        var lit = dark
+        lit.palette.scattering = 0.01
+        let a = try render(worldTime: 0, structures: [], particleBrightness: 0, lighting: dark)
+        let b = try render(worldTime: 0, structures: [], particleBrightness: 0, lighting: lit)
+        func energy(_ bytes: [UInt8], rows: Range<Int>) -> Int {
+            var total = 0
+            for y in rows {
+                for x in 0..<Self.width {
+                    let i = (y * Self.width + x) * 4
+                    total += Int(bytes[i]) + Int(bytes[i + 1]) + Int(bytes[i + 2])
+                }
+            }
+            return total
+        }
+        let top = 0..<(Self.height / 3), bottom = (2 * Self.height / 3)..<Self.height
+        #expect(energy(b, rows: 0..<Self.height) > energy(a, rows: 0..<Self.height))
+        // The light is above the view axis, so the glow gains more at the top.
+        #expect(energy(b, rows: top) - energy(a, rows: top) > energy(b, rows: bottom) - energy(a, rows: bottom))
+    }
+
+    @Test func shadowCastersAreTheAnchorAndSatellitesBySlot() {
+        let satellite = StructureState(layer: .satellite, slot: 2, center: SIMD3(3, 1, 0), scale: 0.25,
+                                       presence: 0.5, seed: 1, detail: 1, lobeSpread: 1, material: .glass, tint: 0)
+        let casters = FrameRenderer.shadowCasters([distantForm, satellite, .anchor])
+        #expect(casters.0 == SIMD4(0, 0, 0, 1.4))                // anchor, slot 0
+        #expect(casters.1 == .zero)                            // slot 1 absent
+        #expect(abs(casters.2.w - 1.4 * 0.25 * 0.5) < 1e-6)    // radius follows presence
+        #expect(SIMD3(casters.2.x, casters.2.y, casters.2.z) == SIMD3(3, 1, 0))
     }
 
     @Test func lobesStayInsideTheBoundingRadius() {

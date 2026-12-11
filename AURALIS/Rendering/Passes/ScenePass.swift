@@ -1,14 +1,23 @@
 import Metal
 
-/// Raymarches the organism into the HDR colour and depth targets.
+/// Raymarches the structures into the HDR colour and depth targets, then
+/// applies the atmosphere (fog volume, sky, light shafts) in a second
+/// full-screen draw of the same render pass (TD-015).
 struct ScenePass {
     private let pipeline: MTLRenderPipelineState
+    private let atmospherePipeline: MTLRenderPipelineState
 
     init(context: RenderContext) throws {
         pipeline = try context.makeRenderPipeline(
             label: "Scene raymarch",
             vertex: "auralis_fullscreenVertex",
             fragment: "auralis_sceneFragment",
+            colorFormats: [RenderContext.hdrPixelFormat, RenderContext.depthPixelFormat])
+        // Reads the raymarch output with framebuffer fetch: same attachments.
+        atmospherePipeline = try context.makeRenderPipeline(
+            label: "Atmosphere",
+            vertex: "auralis_fullscreenVertex",
+            fragment: "auralis_atmosphereFragment",
             colorFormats: [RenderContext.hdrPixelFormat, RenderContext.depthPixelFormat])
     }
 
@@ -30,6 +39,11 @@ struct ScenePass {
         encoder.setFragmentBytes(&structures, length: MemoryLayout<StructureData>.stride * structures.count, index: 1)
         encoder.setFragmentTexture(noise.warpField, index: 0)
         encoder.setFragmentTexture(noise.detailField, index: 1)
+        encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
+
+        // Pixel-local: each fragment reads only its own pixel's raymarch result
+        // (framebuffer fetch), so no barrier is needed between the draws.
+        encoder.setRenderPipelineState(atmospherePipeline)
         encoder.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3)
         encoder.endEncoding()
     }

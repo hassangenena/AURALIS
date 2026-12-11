@@ -13,7 +13,7 @@
                           │ uses WorldGenerator, LightingCycle
                           │ produces          ▲
                        EnvironmentState ──────┘
- GPU                   Organic · Particles · Post · Fullscreen .metal (+ Organism.h, Noise.h, Common.h, ShaderTypes.h)
+ GPU                   Organic · Atmosphere · Particles · Post · Fullscreen .metal (+ Organism.h, Atmosphere.h, Noise.h, Common.h, ShaderTypes.h)
 ```
 
 Rules:
@@ -26,9 +26,11 @@ Rules:
 
 1. `MTKView`'s display link calls `MetalRenderer.draw(in:)` on the main thread.
 2. `WorldSimulation.advance(to:)` turns the time since the last frame into world time and a time step. Gaps longer than 1/15 s are clamped. It also updates the camera, asks `WorldGenerator` which structures exist at that time (a pure function of seed and time, TD-013), and asks `LightingCycle` for the palette and key light (also a pure function, TD-014).
-3. `FrameRenderer.encodeFrame` builds `FrameUniforms` (352 bytes, including the 160-byte `SceneLighting` rig) and the structure array (8 × 192 bytes: structures sorted near to far, lobe positions precomputed, and each with a `SurfaceMaterial` resolved by `Materials` from its family, tint and the palette), both sent with `setBytes`, and encodes:
+3. `FrameRenderer.encodeFrame` builds `FrameUniforms` (416 bytes, including the 224-byte `SceneLighting` rig with fog parameters and 3 shadow casters) and the structure array (8 × 192 bytes: structures sorted near to far, lobe positions precomputed, and each with a `SurfaceMaterial` resolved by `Materials` from its family, tint and the palette), both sent with `setBytes`, and encodes:
    - `ParticleSystem.encodeSimulation`: compute; initialises particles on the first frame, then updates them. The buffer is GPU-only.
-   - `ScenePass`: full-screen ray-march of every structure whose bounding sphere the ray crosses, stopping at the nearest surface, writing HDR colour (`rgba16Float`) and depth (`r32Float`, distance along the ray).
+   - `ScenePass`: two full-screen draws in one render pass:
+     - The ray-march of every structure whose bounding sphere the ray crosses, stopping at the nearest surface. It writes HDR colour (`rgba16Float`; misses black, halo amount in alpha) and depth (`r32Float`, distance along the ray).
+     - The atmosphere draw (`Atmosphere.metal`). It reads both with framebuffer fetch and writes the sky, the noise-shaped fog volume, key-light scattering with shafts, and halos (TD-015).
    - `ParticleSystem.encodeDraw`: point sprites added onto the HDR target, faded by comparing their depth with the scene depth.
    - `PostProcessPass`: bright-pass at quarter resolution, `MPSImageGaussianBlur`, then the composite (exposure, vignette, ACES tone mapping, dithering) into the drawable.
 4. The command buffer's completion handler records GPU time into `PerformanceMonitor`.

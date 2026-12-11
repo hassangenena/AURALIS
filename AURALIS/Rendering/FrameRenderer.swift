@@ -38,6 +38,10 @@ final class FrameRenderer {
         var structures = Self.makeStructureData(ordered, worldTime: state.worldTime,
                                                 palette: state.lighting.palette)
         uniforms.structureCount = Int32(min(ordered.count, Self.maxStructures))
+        // Fog drift clock, wrapped so float precision never degrades the
+        // volume's motion (the fog field tiles every 8 noise cells anyway).
+        uniforms.lighting.atmosphere.w = Float(state.worldTime.truncatingRemainder(dividingBy: Self.fogClockWrap))
+        uniforms.lighting.shadowCasters = Self.shadowCasters(state.structures)
 
         noise.encodeBakeIfNeeded(into: commandBuffer)   // first frame only
         particles.encodeSimulation(into: commandBuffer, noise: noise, structures: &structures, uniforms: &uniforms)
@@ -51,6 +55,28 @@ final class FrameRenderer {
         let fresh = try SceneTargets(device: context.device, width: width, height: height)
         targets = fresh
         return fresh
+    }
+
+    /// Wrap period of the fog drift clock: the fog's drift (shader
+    /// `kFogWind`) moves a whole number of texture periods in this time, so the
+    /// wrap is seamless.
+    static let fogClockWrap: Double = 8000
+
+    /// Matches kAuralisShadowCasters in ShaderTypes.h.
+    static let maxShadowCasters = Int(kAuralisShadowCasters)
+
+    /// The structures whose shadows show in the fog: the anchor and the two
+    /// satellite slots (slots 0…2), which sit close enough for their shafts to
+    /// matter. Chosen by SLOT, not by distance, so a caster never swaps out
+    /// abruptly as the camera moves; its shadow radius (≈ the body's core)
+    /// follows presence, so shafts emerge and dissolve with the form.
+    static func shadowCasters(_ structures: [StructureState])
+        -> (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
+        var casters = [SIMD4<Float>](repeating: .zero, count: maxShadowCasters)
+        for structure in structures where structure.slot < maxShadowCasters {
+            casters[structure.slot] = SIMD4(structure.center, 1.4 * structure.scale * structure.presence)
+        }
+        return (casters[0], casters[1], casters[2])
     }
 
     /// Matches kAuralisMaxStructures in ShaderTypes.h.

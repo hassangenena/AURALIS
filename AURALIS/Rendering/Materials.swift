@@ -64,11 +64,18 @@ enum Materials {
             optics: SIMD4(r.edgeGlow, 0, 0, 0))
     }
 
+    /// Henyey–Greenstein anisotropy of the fog: strongly forward-scattering,
+    /// so the glow gathers around the key light's direction (and the shafts
+    /// show there) instead of washing the whole frame.
+    static let fogAnisotropy: Float = 0.72
+
     /// GPU lighting rig for `lighting`.
     static func sceneLighting(_ lighting: LightingState) -> SceneLighting {
         let p = lighting.palette
         return SceneLighting(keyDirection: simd_normalize(lighting.keyDirection), keyColor: p.keyColor,
                              fillColor: p.fillColor, rimColor: p.rimColor, skyLow: p.skyLow, skyHigh: p.skyHigh,
-                             haze: p.haze, halo: p.halo, particleDeep: p.particleDeep, particlePale: p.particlePale)
+                             haze: p.haze, halo: p.halo, particleDeep: p.particleDeep, particlePale: p.particlePale,
+                             atmosphere: SIMD4(p.fogDensity, p.scattering, Materials.fogAnisotropy, 0),
+                             shadowCasters: (.zero, .zero, .zero))
     }
 }

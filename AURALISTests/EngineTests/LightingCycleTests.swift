@@ -23,6 +23,10 @@ struct LightingCycleTests {
                 for (a, b) in zip(current.palette.allColors, previous.palette.allColors) {
                     #expect(simd_reduce_max(simd_abs(a - b)) < 0.004, "seed \(seed): colour jump at t=\(time)")
                 }
+                #expect(abs(current.palette.fogDensity - previous.palette.fogDensity) < 0.0002,
+                        "seed \(seed): fog density jump at t=\(time)")
+                #expect(abs(current.palette.scattering - previous.palette.scattering) < 0.0001,
+                        "seed \(seed): scattering jump at t=\(time)")
                 let turn = acos(min(simd_dot(current.keyDirection, previous.keyDirection), 1))
                 #expect(turn < 0.002, "seed \(seed): key light jumped \(turn) rad at t=\(time)")
                 previous = current
@@ -41,6 +45,9 @@ struct LightingCycleTests {
                 for color in lighting.palette.allColors {
                     #expect(simd_reduce_min(color) >= 0 && simd_reduce_max(color) <= 1)
                 }
+                // Fog stays a veil, never a wall; scattering stays a glow.
+                #expect(lighting.palette.fogDensity > 0.04 && lighting.palette.fogDensity < 0.11)
+                #expect(lighting.palette.scattering >= 0 && lighting.palette.scattering <= 0.01)
                 // The background stays dark so the desktop remains calm.
                 #expect(simd_reduce_max(lighting.palette.skyHigh) < 0.02)
             }

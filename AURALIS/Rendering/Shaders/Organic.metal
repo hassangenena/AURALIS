@@ -8,10 +8,9 @@
 #include "Noise.h"
 #include "Common.h"
 #include "Organism.h"
+#include "Atmosphere.h"
 using namespace metal;
 
-/// Depth written for rays that hit nothing.
-constant float kFarDepth = 1.0e4f;
 
 struct SceneFragmentOut {
     half4 color [[color(0)]];   // linear HDR radiance (rgba16Float)
@@ -27,23 +26,6 @@ static float2 intersectSphere(float3 origin, float3 direction, float3 center, fl
     if (h < 0.0f) { return float2(1.0f, -1.0f); }
     h = sqrt(h);
     return float2(-b - h, -b + h);
-}
-
-/// Deep, slightly uneven atmospheric backdrop with a faint drifting haze, in
-/// the current palette. Values are LINEAR light: the sRGB output lifts them.
-static float3 backgroundColor(float3 direction, constant FrameUniforms& u) {
-    float vertical = direction.y * 0.5f + 0.5f;
-    float3 color = mix(u.lighting.skyLow, u.lighting.skyHigh, smoothstep(0.0f, 1.0f, vertical));
-    float haze = auralis_gradientNoise(direction * 2.2f + float3(0.0f, 0.0f, u.time * 0.015f) + u.seed);
-    color += u.lighting.haze * (0.5f + 0.5f * haze);
-    return color;
-}
-
-/// Fraction of a surface's light replaced by atmosphere at distance `travelled`.
-/// Gentle near the anchor, strong for the far layers: this is what separates
-/// the depth planes (aerial perspective).
-static float atmosphereFog(float travelled) {
-    return 1.0f - exp(-max(travelled - 3.0f, 0.0f) * 0.065f);
 }
 
 /// Lights one surface point with the scene's rig and the structure's material
@@ -113,8 +95,8 @@ static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float trave
         color += m.emission.rgb * glow * (0.4f + 0.6f * facing);
     }
 
-    // Depth fog keeps the body embedded in the atmosphere.
-    return mix(color, backgroundColor(-viewDirection, u), atmosphereFog(travelled));
+    // Fog is applied by the caller (integrateAtmosphere).
+    return color;
 }
 
 fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_in]],
@@ -123,9 +105,7 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
                                                 texture3d<half> warpField [[texture(0)]],
                                                 texture3d<half> detailField [[texture(1)]]) {
     float3 rayOrigin = u.cameraPosition;
-    float3 rayDirection = normalize(u.cameraForward +
-                                    in.ndc.x * u.aspect * u.tanHalfFov * u.cameraRight +
-                                    in.ndc.y * u.tanHalfFov * u.cameraUp);
+    float3 rayDirection = auralis_viewRay(in.ndc, u);
 
     // Structures arrive sorted near → far by the CPU (FrameRenderer), so
     // the first surface found is almost always the visible one and later
@@ -133,7 +113,7 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
     // keeps the result correct in any order; the sort only saves work. (A
     // per-pixel sort was tried: its dynamically indexed arrays spilled out of
     // registers and doubled the cost even with one structure.)
-    float3 halo = 0.0f;           // glow from structures the ray passes in front of
+    float haloAmount = 0.0f;      // glow from structures the ray passes in front of
     float hitDistance = kFarDepth;
     int hitStructure = -1;
 
@@ -181,11 +161,13 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
             float rayToCenter = length(cross(rayOrigin - s.centerScale.xyz, rayDirection));
             float edgeFade = 1.0f - smoothstep(radius * 0.55f, radius * 0.95f, rayToCenter);
             float centerDistance = max(dot(s.centerScale.xyz - rayOrigin, rayDirection), 0.0f);
-            halo += u.lighting.halo * glow * edgeFade * s.parameters.x * (1.0f - atmosphereFog(centerDistance));
+            haloAmount += glow * edgeFade * s.parameters.x * (1.0f - auralis_atmosphereFog(centerDistance, u));
         }
     }
 
-    float3 color;
+    // Misses stay black here: the atmosphere pass draws the sky (it needs
+    // the sky colour anyway, as the fog's ambient light).
+    float3 color = 0.0f;
     if (hitStructure >= 0) {
         constant StructureData& s = structures[hitStructure];
         float3 p = rayOrigin + rayDirection * hitDistance;
@@ -194,13 +176,13 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
         float normalStep = max(0.0025f, 0.0006f * hitDistance);
         float3 n = auralis_structureNormal(p, normalStep, s, u, warpField, detailField);
         color = shadeSurface(p, n, -rayDirection, hitDistance, s, u, warpField, detailField);
-    } else {
-        color = backgroundColor(rayDirection, u);
     }
-    color += halo;
 
     SceneFragmentOut out;
-    out.color = half4(half3(color), 1.0h);
+    // Alpha carries the halo amount (its colour is the palette's) to the
+    // atmosphere pass, which adds it after the fog: halos are attenuated by
+    // their own distance, not by the whole ray.
+    out.color = half4(half3(color), half(haloAmount));
     out.depth = hitDistance;
     return out;
 }

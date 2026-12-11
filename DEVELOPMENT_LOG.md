@@ -291,3 +291,72 @@ Offscreen renders of the anchor in each family, the world under each of the five
 - Ember pairs warm light with a cool blue sheen. It's intentional contrast, but worth judging live.
 - A faint, natural occlusion edge remains where a lobe overlaps another. It's geometry, not the step-budget artefact.
 - Structures still often sit near the frame edges (2.6).
+
+## 2026-12-11: Milestone 2.5, atmosphere (TD-015)
+
+### What was done
+- **Fog volume:** a noise-shaped fog replaces the uniform distance fog.
+  - Mist banks (about 8 units across) drift slowly through the world, denser low down.
+  - Density comes from the baked warp texture; its average matches the palette's density, so the depth layering of 2.3 is kept.
+  - Each mood sets its own fog density and scattering strength, and density "breathes" ±20% over about 10 minutes.
+- **Light scattering:**
+  - The fog scatters the key light toward the camera (Henyey–Greenstein, g = 0.72). The glow gathers around the light's direction, tinted toward the mood's back-light colour.
+  - When the light sits behind the organism, its silhouette gets a glowing corona.
+- **Light shafts:** the central organism and the two satellite slots cast soft shadow columns into the fog.
+  - Casters are chosen by slot, not by distance, so a shaft never switches off abruptly when the camera moves; each shadow's size follows presence.
+  - Each pixel first tests whether its ray passes near a column at all, and only then does the per-sample shadow work.
+- **Mist glow:** the fog's ambient light is the sky colour (so uniform fog matches the old look exactly) plus a faint glow of its own, which makes banks visible against the dark background.
+- **Atmosphere pass:** a second full-screen draw inside the scene render pass applies fog, sky and halos.
+  - It reads the ray-march's colour and depth with framebuffer fetch: no extra textures, and possible because the app builds for Apple silicon only.
+  - The ray-march outputs black for misses and carries the halo amount in alpha.
+  - New files: `Shaders/Atmosphere.metal` and `Shaders/Atmosphere.h`.
+- **Banding:** fog samples are jittered with interleaved gradient noise that is fixed per pixel, so nothing shimmers.
+
+### Problems found and fixed
+1. **First version: the fog was invisible.** With the sky as ambient light, mist in shadow matched the background exactly. Added the faint mist glow, then halved it after it lifted the background corners from (0,1,9) to (20,25,35).
+2. **Scattering greyed the frame.** A broad phase function with a white key washed the whole frame. A narrower forward lobe and palette-tinted scattering fixed it.
+3. **Cost.** The first version cost about +4 ms offscreen; the target was +1 ms or less.
+
+   | Change | Effect |
+   |---|---|
+   | Shadow loop over every structure at every sample (≈3.5 ms) replaced by 3 CPU-chosen casters with cheap math | Large saving |
+   | Per-pixel culling of casters | ≈ −0.15 ms |
+   | Sample count proportional to fog span (~1 per 7 units, 1–8) | ≈ −0.5 ms; the organism, which fills much of the screen, now needs 1–2 samples instead of 8 |
+   | Fewer samples per ray (6 instead of 8) | Nothing measurable; kept 8 |
+
+   Final: about +0.4 ms offscreen against 2.4.
+4. **Measurement mistakes, recorded so they aren't repeated:**
+   - The live copy of the app shares the GPU and made A/B results meaningless. It must be stopped while profiling.
+   - The scratch render and profile tools compile the Swift renderer in. After changing a pass's Swift code, they must be rebuilt, or they keep issuing the old draws. A stale tool briefly made the atmosphere pass look free.
+   - Offscreen timings are now the minimum of 6 runs.
+5. **Shaft continuity.** Casters were first the three nearest structures, so a shaft could vanish when the near-to-far order changed. They are now fixed by slot.
+
+### Measurements (1080×675)
+
+| | Offscreen (full clock, minimum of 6) | Live GPU | GPU utilization |
+|---|---|---|---|
+| 2.4 | 4.6–4.8 ms | 8.1–8.4 ms | ~33% |
+| 2.5, fixed 8 samples (intermediate) | ~5.6 ms | 9.0–10.4 ms (two sessions) | ~40–45% |
+| **2.5, final** | **~5.1 ms** | **8.85 ms (one 10 s sample, see below)** | n/a |
+
+The final build's live run idled after 10 seconds, because the desktop became covered (`visible=false` in the log; likely the lock screen at 2 a.m.). That is auto-idle working as designed, but it means the live figure is a single sample. Measure again in a normal session.
+
+### Tests: 43 of 43 pass (3 new, 2 extended)
+- **Rendering:**
+  - denser fog hides a distant form (fewer than half the pixels it changes under thin fog);
+  - scattering brightens the frame, more toward the light;
+  - shadow casters are the anchor and the satellites by slot, with radius following presence;
+  - layout guards: `SceneLighting` 224 bytes, `FrameUniforms` 416.
+- **Lighting:** fog density and scattering change continuously and stay in range.
+
+### Visual check
+- Offscreen renders under all moods, with normal and exaggerated scattering.
+- With exaggerated scattering and backlight, shaft wedges fan out from behind the organism. At normal strength they're subtle.
+- The 8-sample and adaptive versions look identical.
+
+### Known issues and limits
+- **The final build's live cost needs re-measuring** (see above). The intermediate 8-sample build reached 10.4 ms in one session; the final build is ~0.5 ms cheaper offscreen.
+- Live GPU time headroom against the ~10 ms budget is small. If needed in 2.7 (or Phase 6): evaluate fog at half resolution with depth-aware upsampling.
+- Shafts are clear only when the light is behind or beside a structure, which is rare with the light usually above the frame. This is by design (calm), but worth judging live.
+- With exaggerated scattering, faint arcs from the sample spacing are visible. They aren't visible at the shipped strengths.
+- The mist banks are subtle at desktop scale.

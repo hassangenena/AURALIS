@@ -91,3 +91,18 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 - **Palette:** five hand-tuned moods in linear light, crossfaded by `LightingCycle` as a pure function of seed and time, like TD-013. They stay dark in the background so the desktop stays calm; colour lives in sheen, rims, particles and emission.
 - **Regression guard:** the pearl family under the first mood reproduces the Phase 2 constants exactly, and a test pins this.
 - **Cost (measured back to back):** about +0.3–0.4 ms offscreen, from the extra shading terms. Structures are now passed to shader functions by `constant` reference instead of by value.
+
+## TD-015 Atmosphere: a few-sample fog integral in a framebuffer-fetch pass
+- **Problem:** milestone 2.5 needs a noise-shaped fog volume and light scattering (glow, shafts) within the remaining GPU budget, about 1 ms live.
+- **Options considered:**
+  - (a) A full volumetric ray-march, with dozens of samples and real shadow rays into the SDF per sample. Far too expensive.
+  - (b) Screen-space radial-blur "god rays" in post. Cheap, but not a volume: no fog banks, and depth plays no part.
+  - (c) A short jittered fog integral per pixel (≤ 8 samples): density from the baked noise texture, sky-coloured ambient light, key-light in-scattering with a Henyey–Greenstein phase, and analytic soft shadow columns behind a few nearby casters.
+  - (d) Option (c) at half resolution with depth-aware upsampling. Cheaper, but more machinery, and edge artefacts at silhouettes.
+- **Chosen: (c), with (d) kept in reserve.** Fog banks, glow and shafts all come from one model, and with sky-coloured ambient and uniform density it reproduces the previous distance fog exactly.
+- **Where it runs:** a second full-screen draw in the scene render pass. It reads colour and depth through framebuffer fetch, which is available because the app is Apple silicon only (`ARCHS = arm64`), so there is no extra texture traffic. The ray-march leaves misses black and passes the halo amount in alpha.
+- **What kept it cheap (all measured):**
+  - Shadow casters fixed by slot (the anchor and the satellites) and passed in the uniforms. Looping over every structure at every sample cost ≈3.5 ms.
+  - A per-pixel ray-versus-column cull.
+  - A sample count proportional to the fog span: rays ending on the nearby anchor use 1–2 samples.
+- **Result:** about +0.4 ms offscreen against 2.4. Live headroom against the 10 ms budget is now small; option (d) is the next step if 2.6 and 2.7 need room.

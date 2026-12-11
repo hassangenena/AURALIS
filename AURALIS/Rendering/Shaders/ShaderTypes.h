@@ -10,6 +10,9 @@
 
 #include <simd/simd.h>
 
+/// Number of structures that cast shadows into the fog.
+#define kAuralisShadowCasters 3
+
 /// The lighting rig and colour palette of one frame (milestone 2.4, TD-014).
 /// Resolved on the CPU from LightingCycle, which crossfades slowly between
 /// palette moods. All colours are LINEAR light.
@@ -31,6 +34,14 @@ typedef struct {
     /// Particle tints: the two ends of the per-particle colour range.
     simd_float3 particleDeep;
     simd_float3 particlePale;
+    /// Atmosphere (milestone 2.5, TD-015): x = mean fog density (1/units),
+    /// y = key-light in-scattering strength, z = phase anisotropy g (0 = even,
+    /// toward 1 = strongly forward), w = time used to drift the fog volume.
+    simd_float4 atmosphere;
+    /// Structures whose shadows the fog shows as light shafts, nearest first:
+    /// xyz = centre, w = shadow radius (0 = unused). Chosen on the CPU so the
+    /// fog loop tests a fixed, small set (TD-015).
+    simd_float4 shadowCasters[kAuralisShadowCasters];
 } SceneLighting;
 
 /// Per-frame constants shared by every pass (scene, particles).
