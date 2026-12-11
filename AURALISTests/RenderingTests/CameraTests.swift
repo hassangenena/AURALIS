@@ -122,4 +122,28 @@ struct CameraTests {
         #expect(slowest < 0.02)
         #expect(fastest > 0.06)
     }
+
+    // MARK: Wide passages (milestone 2.7)
+
+    @Test func lensOpensSlowlyForWidePassages() {
+        let rig = AutonomousCameraRig(phaseOffset: 3.7)
+        let base = AutonomousCameraRig.baseFieldOfView
+        var previous = rig.fieldOfView(at: 0)
+        var wide = 0, samples = 0, fastest: Float = 0
+        for step in 1...20_000 {                   // ~5.5 hours, 1 s apart
+            let fieldOfView = rig.fieldOfView(at: Double(step))
+            #expect(fieldOfView >= base - 1e-6 && fieldOfView <= base + 0.32 + 1e-6)
+            fastest = max(fastest, abs(fieldOfView - previous))
+            previous = fieldOfView
+            samples += 1
+            if fieldOfView > base + 0.16 { wide += 1 }
+        }
+        #expect(fastest < 0.0021, "lens changed \(fastest) rad in one second")
+        // Wide passages are a minority of the time, but they do happen.
+        let share = Double(wide) / Double(samples)
+        #expect(share > 0.1 && share < 0.4, "wide share \(share)")
+        // The camera carries the lens to the renderer.
+        #expect(rig.camera(at: 500).verticalFieldOfView == rig.fieldOfView(at: 500))
+    }
 }
+

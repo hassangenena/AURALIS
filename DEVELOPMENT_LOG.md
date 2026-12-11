@@ -430,3 +430,78 @@ The final build's live run idled after 10 seconds, because the desktop became co
 - **Live cost of 2.5 and 2.6 is still unmeasured** in a session where the desktop stays visible.
 - The framing dolly reads the anchor's lobe orbits on the CPU every frame (5 spheres): negligible, but it duplicates the renderer's lobe formula through `FrameRenderer.organismLobes`.
 
+## 2026-12-11: Milestone 2.7, tuning (TD-017). Phase 2 complete
+
+### Live measurement (finally a clean one)
+- 2.6 build, 2 minutes on the visible desktop: 30.0 FPS, GPU 8.3–9.2 ms.
+- 2.7 build, 1 minute: 30.0 FPS, GPU 6.8–8.0 ms, CPU ~6%, ~30 MB.
+- GPU utilization: 44–48% while running and 18–19% with the app paused, so the app accounts for about 28 points.
+
+### Long-run review
+- **Tool:** a scratch "survey" tool renders the world exactly as the app seeds it (laptop layout) every 3 minutes over 3 hours of world time, for two seeds. It records:
+  - GPU time;
+  - brightness statistics (mean, 99th percentile, blown and near-black pixels);
+  - coverage, calm-zone vs open-area brightness, and how many structures are visible;
+  - a contact sheet.
+- **Results:**
+  - no blown highlights (0% of pixels above 235 in all 122 samples);
+  - no empty or overfilled frames;
+  - all five moods distinct;
+  - calm zones about 4.5× darker than the open area on average (11.6 vs 53).
+- **Finding: monotony.** Almost every frame was the same close portrait of one organism. The layered world (TD-013) rarely showed. Addressed below.
+
+### Profiling
+1. **The survey's spikes (up to 10.6 ms) were not real.** Re-timing those exact frames gave 5–6 ms. Timings were drifting with the GPU clock.
+2. **Live-like pacing.** Running the tool paced at 30 FPS reproduced the live figure (8.5–9.9 ms). Over 3 hours for both seeds: median 9.2–9.5 ms, p90 10.4, max 10.75. That looked like about 20% of frames over the 10 ms budget.
+3. **But live milliseconds don't measure work.** With fewer pixels the paced figure didn't drop, because the GPU lowers its clock to match. Even back-to-back timings were clock-affected. See TD-017. Saturated throughput is stable to about 2% and proportional to pixels:
+
+   | Width | Throughput |
+   |---|---|
+   | 1080 px | 5.9 ms |
+   | 960 px | 4.9 ms |
+   | 540 px | 1.9 ms |
+
+4. **Where the work goes** (throughput, alternating A/B, 3 states):
+   - ray-march about 50%;
+   - surface shading 32%, of which analytic normals are 20%;
+   - fog integral 13%;
+   - particles and post about 5%.
+5. **March statistics** (per-pixel debug readback):
+   - 60–73% of pixels lie inside a bounding sphere (the anchor's covers the whole screen at this camera distance), miss, and march about 10 steps; that is 67–78% of all steps;
+   - hits average 11–16 steps;
+   - only 0.2–0.3% of pixels reach the 56-step cap.
+6. **Optimizations tried:**
+
+   | Change | Throughput | Verdict |
+   |---|---|---|
+   | Normals from baked textures | −17% (first, noisy method) | Rejected: visible streaks and faceting in highlights (TD-012 confirmed) |
+   | Normals: baked warp, analytic detail | −6.8% | Rejected: fine streaks in highlights |
+   | Normals: analytic warp, baked detail | −6% (noisy method) | Rejected: streaks |
+   | Longer steps far from surfaces (0.9 instead of 0.72) | −3.5% | Not worth the overshoot risk |
+   | Step cap 40 or 32 | Within noise | No |
+   | Film and vein patterns from the baked texture | −1.3% | Within noise, reverted |
+
+   **No safe optimization is worth taking.** The work, 2.4–3.9 ms per frame at full clock, is well within the frame. Half-resolution fog (at most −13%) stays in reserve for Phase 6.
+
+### Tuning: wide passages
+- About every 17 minutes the lens slowly opens, by up to 0.32 rad over several minutes; the change rate is below 0.002 rad/s, so it doesn't read as a zoom.
+  - The organism shrinks to about 64% of its usual size, and the space and structures around it show.
+  - The framing dolly keeps using the resting lens, so the camera doesn't move in to compensate.
+- Throughput is about 25% lower during wide passages (fewer surface pixels) and unchanged otherwise:
+
+  | State | 2.6 | 2.7 |
+  |---|---|---|
+  | seed 27, 9570 s | 3.90 ms | 3.75 ms |
+  | seed 4711, 4530 s | 3.62 ms | 2.86 ms |
+  | seed 27, 30 s | 3.57 ms | 2.69 ms |
+  | seed 27, 2166 s (peak) | 3.35 ms | 2.45 ms |
+  | seed 27, 5256 s (peak) | 3.30 ms | 2.46 ms |
+
+### Tests: 55 of 55 pass (1 new)
+- The lens stays within its range, changes by less than 0.0021 rad/s, is wide 10–40% of the time, and reaches the renderer through `CameraState`.
+
+### Known issues and limits (carried into Phase 3)
+- **Middle-layer structures are still seldom prominent.** Wide passages help, but the world mostly reads as "one organism and companions". Worth revisiting when audio (Phase 3/4) starts to steer the composition.
+- **Still not watched live for long:** full mood crossfades, structure life cycles, and Pause/Resume and display-sleep handling.
+- Measurements use the throughput method (TD-017). Live figures depend on the clock and are a health check only.
+

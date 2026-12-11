@@ -52,6 +52,6 @@ The organism's distance function lives in `Shaders/Organism.h`, so the ray-march
 ## Composition (milestone 2.6, TD-016)
 - `DesktopLayoutReader` (Desktop) measures the screen: menu bar and Dock from `frame`/`visibleFrame`, an estimated icon band from Finder's preferences, and the Stage Manager strip (best effort).
 - It produces a `CompositionLayout` (Engine, pure value), which `DesktopManager` passes to `WorldSimulation.setComposition` on show and on screen changes. It is stored in `EnvironmentState.composition`.
-- `WorldSimulation` eases `EnvironmentState.framing` toward the layout's subject position; `AutonomousCameraRig.camera(at:framing:aspect:)` aims the anchor there.
+- `WorldSimulation` eases `EnvironmentState.framing` toward the layout's subject position; `AutonomousCameraRig.camera(at:framing:aspect:)` aims the anchor there, and sets the lens (`verticalFieldOfView`), which opens slowly during wide passages (2.7).
 - `PostProcessPass` uploads the zones as up to 4 rectangles in `PostUniforms`, and the composite quiets them.
 

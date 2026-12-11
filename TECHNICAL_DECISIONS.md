@@ -125,3 +125,13 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 - **Rejected:** darkening the scene itself inside zones (costs the ray-march nothing but needs per-pixel zone tests in two shaders), and pushing structures away from zones in world space (fights the camera motion).
 - **Cost:** about +0.1 ms offscreen for the calm mask. Reframing changes cost by ±0.5 ms depending on how much of the frame the forms cover.
 
+## TD-017 Performance metric: saturated throughput, not live milliseconds
+- **Problem:** the Phase 2 budget was "about 10 ms of GPU time per frame at 30 FPS", read from the live command-buffer timings. In 2.7 that metric proved unreliable as a measure of work:
+  - live ms are work divided by a clock the GPU picks itself; at 30 FPS it runs well below full clock;
+  - the same frame measured 5.6 ms back to back, 8.3 ms paced at 30 FPS;
+  - removing 21% of the pixels left the paced figure unchanged within noise;
+  - even "full clock" timings with a wait between frames drifted ±10–40%: a quarter of the pixels cost 70% of the time.
+- **Chosen:** measure GPU work as throughput with three frames in flight (the GPU never idles, so it stays at full clock), alternating the baseline and the variant build to cancel outside load. Identical builds measure within 0.1% of each other; pixel count scales the result as expected.
+- **Budget, restated:** keep saturated throughput at or below about 6 ms per frame at 1080×675 on the M1 (18% of a 30 FPS frame). The live figure remains a health check: 30.0 FPS and live GPU time below the frame interval.
+- **Consequence:** small shader optimizations can only be judged this way; several that looked like gains or losses earlier were noise.
+

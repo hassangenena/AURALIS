@@ -49,7 +49,8 @@ struct AutonomousCameraRig: Sendable {
         // against the desired offset, measured at the anchor's depth. That is
         // exact only for small offsets, so two corrections against the
         // measured projection remove the remaining error (< 0.001 NDC).
-        let tanHalfFov = Float(tan(Double(CameraState().verticalFieldOfView) * 0.5))
+        let fieldOfView = fieldOfView(at: time)
+        let tanHalfFov = tan(fieldOfView * 0.5)
         let toAnchor = CameraBasis(camera: CameraState(position: position, target: .zero))
         let depth = simd_length(position)
         func aim(_ offset: SIMD2<Float>) -> SIMD3<Float> {
@@ -67,7 +68,23 @@ struct AutonomousCameraRig: Sendable {
             offset += screen - projected
             target = aim(offset)
         }
-        return CameraState(position: position, target: target)
+        return CameraState(position: position, target: target, verticalFieldOfView: fieldOfView)
+    }
+
+    /// Lens at rest (vertical field of view, radians).
+    static let baseFieldOfView: Float = CameraState().verticalFieldOfView
+    /// How much wider the lens gets at the height of a wide passage.
+    static let widePassageWidening: Float = 0.32
+
+    /// Vertical field of view at `time` (milestone 2.7). Most of the time the
+    /// lens rests at `baseFieldOfView`, a close portrait of the anchor. About
+    /// every 17 minutes it slowly opens by up to 0.32 rad for several minutes:
+    /// the anchor shrinks and the layered world behind it (TD-013) comes into
+    /// view. The change rate stays below 0.002 rad/s, too slow to read as a zoom.
+    func fieldOfView(at time: Double) -> Float {
+        let t = time + phaseOffset
+        let swell = max(0, sin(0.0061 * t + 0.9))
+        return Self.baseFieldOfView + Self.widePassageWidening * Float(swell * swell)
     }
 
     /// The subject may extend at most this fraction of the frame's
@@ -84,8 +101,10 @@ struct AutonomousCameraRig: Sendable {
     /// within `maxSubjectExtent` of the frame. For each sphere, the needed
     /// camera distance is depth-along-view + lateral extent / (tan · limit).
     /// Smooth (soft knee), so the dolly never jerks.
+    /// Measured against the RESTING lens, so wide passages (wider lens) make
+    /// the subject smaller instead of pulling the camera in.
     func framingPush(cameraDirection: SIMD3<Float>, distance: Double, time: Double) -> Double {
-        let tanHalfFov = Float(tan(Double(CameraState().verticalFieldOfView) * 0.5))
+        let tanHalfFov = tan(Self.baseFieldOfView * 0.5)
         let toCamera = simd_normalize(cameraDirection)
         var spheres = [SIMD4<Float>(0, 0, 0, 1.05)]                       // core
         spheres += FrameRenderer.organismLobes(time: time, spread: 1)
