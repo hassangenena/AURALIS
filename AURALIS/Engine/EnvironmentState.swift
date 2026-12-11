@@ -25,6 +25,22 @@ struct EnvironmentState: Equatable, Sendable {
 
     /// Strength of the organic surface deformation (0 = smooth blob).
     var deformationAmount: Float = 1
+    /// Strength of the large-scale domain warp that makes forms flow and
+    /// twist (0.55 = nominal).
+    var warpAmount: Float = 0.55
+    /// Clock of the fine surface drift. Advances with world time, faster
+    /// while music moves the surface (milestone 4.2).
+    var surfaceTime: Double = 0
+    /// Clock the autonomous camera follows. Advances with world time,
+    /// faster while the music is energetic (milestone 4.2).
+    var cameraTime: Double = 0
+    /// Amplitude of the music-driven camera float, 0…1 (0 = none).
+    var cameraFloat: Float = 0
+    /// Scale applied to every structure (1 = as the generator made them).
+    var structureScale: Float = 1
+    /// White balance of lights and atmosphere: 0 = the palette as is,
+    /// positive cooler, negative warmer (−1…1).
+    var colorTemperature: Float = 0
     /// Structures currently in the world (anchor first), from WorldGenerator.
     var structures: [StructureState] = [StructureState.anchor]
 

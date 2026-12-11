@@ -762,3 +762,52 @@ Success criterion (spec): the app shows reliable, real-time audio feature measur
 - **Loud, bass-heavy music almost saturates deformation** (0.75 of 0.8). Without adaptive normalization, quiet and loud tracks differ a lot. Tuning is milestone 4.4.
 - **Sustained music gives a nearly constant offset.** That is by design for layer A; the musical events (layer B) come in 4.3.
 
+## 2026-12-11: Milestone 4.2, structure, surface, colour and camera responses
+
+### What was done
+Six new `VisualTarget`s with routes in `MappingConfiguration.standard`, following the spec's hypotheses (§4.3) and Layer A list (§4.4):
+
+| Target | Driven by | How | Speed (attack / release) |
+|---|---|---|---|
+| Structure warp (large-scale deformation) | sub-bass | amplitude of the organism's domain warp, new uniform `warpAmount` (0.55 nominal, at most +40%) | 2.5 s / 6 s |
+| Expansion | bass | every structure's scale, at most +8% | 1 s / 3 s |
+| Surface motion | mids, low-mids | rate of a new surface clock driving the fine detail drift (uniform `surfaceTime`), at most 3× | 0.5–0.6 s / 2 s |
+| Colour temperature | brightness (cooler), bass (warmer) | luminance-preserving white balance of lights, sky, haze, halo and particles; surfaces untouched | 2 s / 5 s |
+| Camera motion | energy variation, loudness | rate of a new camera clock the drift rig follows, at most +60% | 3–4 s / 8 s |
+| Camera float | loudness, energy variation | a small offset of the camera position (three sines, 3.7–6.1 s), aimed at the same target | 3 s / 6 s |
+
+- Sub-bass and bass now share deformation with the new targets: their deformation amounts went from 0.45/0.3 to 0.25/0.25, which also eases the near-saturation seen in 4.1.
+- Speeds go through integrated clocks, never through scaled time, so a speed change cannot jump (TD-020).
+- The `FrameUniforms` size is unchanged (the two new floats fill padding); the layout test was updated.
+
+### Problems found and fixed
+1. **Faster camera drift was not perceptible.** Live, the camera clock ran about 1.5× faster with music, but the owner saw no difference: the drift is too slow for a speed change to be noticed. I added the camera float (TD-020); the owner found it "noticeable and about right".
+2. **The analyzer benchmark failed again under load** (6.49 s CPU against a 6 s limit, Debug build). Under contention the thread can run on an M1 efficiency core, 2–3× slower per CPU second. Release does the same work in ~0.45 s. The limit is now 15 s, still 4× faster than real time in the worst case.
+3. **My first per-frame bound for the camera float was tighter than the design** (3 mm per frame against a peak of ~4.5 mm). The bound now matches the intended peak speed, which is about the autonomous drift's (under 0.3 units/s).
+
+### Tests: 122 of 122 pass (6 new), twice in a row
+- Every target moves with music (colour temperature may go either way) and stays in range. Large-scale warp responds slower than surface deformation, which is slower than particles.
+- Continuity: no per-frame change above 2% of a target's range when music starts and stops abruptly.
+- Without audio:
+  - warp, scale, temperature and float are neutral;
+  - the surface and camera clocks equal world time exactly;
+  - structures equal the generator's and the camera equals the rig's.
+- With music:
+  - the surface clock runs more than 1.3× faster and the camera clock more than 1.05× faster;
+  - forms grow by at most 8% and keep their centres;
+  - the float is on.
+- Colour temperature keeps luminance, cools or warms as signed, and leaves surface colours alone.
+- Camera float: off at zero amplitude, peak near 0.13 units, at most 5 mm per frame.
+- Renders:
+  - calm against music (larger, more twisted, different surface);
+  - every target at its upper limit, which still renders cleanly (no holes, no blowout).
+
+### Live check (Release, the owner's music, desktop visible)
+- **Settled values while music played** (bass-heavy, −13 to −17 dB): warp +0.23…+0.28, expansion +0.055…+0.060, surface +1.6…+1.7, temperature −0.04…−0.34 (warmer in bass-heavy passages, near neutral when brighter), camera clock +0.22…+0.39. With music the camera float sat at amplitude ~0.6–0.8; it was added to the log line after this check.
+- **After the music stopped,** everything was back to neutral in ~15 s.
+- **The owner confirmed** every described effect, and that the camera float is noticeable and about right.
+- **Frame rate unchanged:** 30 FPS, GPU 6.4–8.5 ms.
+
+### Known issues
+- Saturation and differences between quiet and loud tracks are still untreated: that is tuning (4.4).
+

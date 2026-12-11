@@ -152,6 +152,8 @@ final class FrameRenderer {
             particleBrightness: state.particleBrightness,
             particleCount: Int32(particleCount),
             structureCount: 0,
+            surfaceTime: Float(state.surfaceTime),
+            warpAmount: state.warpAmount,
             lighting: Materials.sceneLighting(state.lighting)
         )
     }

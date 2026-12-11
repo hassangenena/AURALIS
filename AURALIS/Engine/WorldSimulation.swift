@@ -60,21 +60,29 @@ final class WorldSimulation {
         let wallDelta = max(0, timestamp - last)
         // Audio first: it may change how fast world time runs this step.
         if wallDelta > 0 {
-            let output = behavior.update(features: audioFeed?(), dt: min(wallDelta, Self.maximumBehaviorStep))
-            output.apply(base: autonomous, to: &state)
+            behavior.update(features: audioFeed?(), dt: min(wallDelta, Self.maximumBehaviorStep))
         }
+        let output = behavior.output
+        state.evolutionSpeed = autonomous.evolutionSpeed * (1 + output[.evolutionSpeed])
         let step = min(wallDelta, Self.maximumStep) * Double(state.evolutionSpeed)
 
         state.worldTime += step
         state.deltaTime = step
         state.frameIndex &+= 1
+        // Clocks music can speed up: integrated, so a change of rate never
+        // makes the surface or the camera jump. Without audio they advance
+        // exactly with world time.
+        state.surfaceTime += step * output.rate(.surfaceMotion)
+        state.cameraTime += step * output.rate(.cameraMotion)
         // Ease the framing toward the layout's subject position (~4 s time
         // constant, in wall-clock terms of the step).
         let blend = Float(1 - exp(-step / Self.framingTimeConstant))
         state.framing += (state.composition.subjectPosition - state.framing) * blend
-        state.camera = cameraRig.camera(at: state.worldTime, framing: state.framing, aspect: state.composition.aspect)
+        state.camera = cameraRig.camera(at: state.cameraTime, framing: state.framing, aspect: state.composition.aspect)
         state.structures = worldGenerator.structures(at: state.worldTime)
         state.lighting = lightingCycle.lighting(at: state.worldTime)
+        // Audio bends the values the world chose this step.
+        output.apply(base: autonomous, to: &state)
         return state
     }
 
@@ -93,7 +101,7 @@ final class WorldSimulation {
         state.composition = layout
         if lastTimestamp == nil && state.frameIndex == 0 {
             state.framing = layout.subjectPosition
-            state.camera = cameraRig.camera(at: state.worldTime, framing: state.framing, aspect: layout.aspect)
+            state.camera = cameraRig.camera(at: state.cameraTime, framing: state.framing, aspect: layout.aspect)
         }
     }
 

@@ -55,7 +55,7 @@ inline float auralis_structureDistanceImpl(float3 p, constant StructureData& s, 
     float3 warpInput = p * 0.55f + seedOffset + float3(0.050f, -0.040f, 0.035f) * t;
     float3 warp = kPrecise ? auralis_valueNoise3Periodic(warpInput, kWarpFieldPeriod)
                            : auralis_sampleWarpField(warpField, warpInput);
-    float3 q = p + 0.55f * warp;
+    float3 q = p + u.warpAmount * warp;
 
     // 2. Body: a core plus four lobes on slow, mutually incommensurate orbits
     //    (positions from FrameRenderer.organismLobes), smooth-union merged so
@@ -75,7 +75,10 @@ inline float auralis_structureDistanceImpl(float3 p, constant StructureData& s, 
     if (kSkipFarDetail && d > kDetailBound * 2.0f) { return (d - kDetailBound) * scale; }
     //    Two-octave fBm. A swizzle + offset decorrelates the second octave
     //    (a rotation, as in auralis_fbm, would break the texture's tiling).
-    float3 octave1 = q * 1.9f + float3(0.0f, -0.07f * t, 0.0f) + seedOffset;
+    //    The drift runs on the surface clock, so music can speed the surface
+    //    up without touching the large-scale motion (milestone 4.2).
+    float surfaceClock = u.surfaceTime + structureSeed * 13.0f;
+    float3 octave1 = q * 1.9f + float3(0.0f, -0.07f * surfaceClock, 0.0f) + seedOffset;
     float3 octave2 = octave1.yzx * 2.02f + float3(5.3f, 1.7f, 9.2f);
     float detail = kPrecise
         ? 0.5f * auralis_gradientNoisePeriodic(octave1, kDetailFieldPeriod)

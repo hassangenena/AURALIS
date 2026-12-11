@@ -33,10 +33,13 @@ enum AudioSignal: String, Codable, CaseIterable, Sendable {
     }
 }
 
-/// A visual parameter the BehaviorEngine may modulate. Each is applied as a
+/// A visual parameter the BehaviorEngine may modulate. Most are applied as a
 /// relative offset to the value the autonomous simulation chose:
 /// `final = base × (1 + offset)`, with the offset clamped to `range`, so
-/// audio bends the world's own behaviour and can never replace it.
+/// audio bends the world's own behaviour and can never replace it. Rates
+/// (surface motion, camera motion) scale how fast a clock advances, so a
+/// change of speed never makes anything jump. Colour temperature is
+/// additive (`isAdditive`).
 enum VisualTarget: String, Codable, CaseIterable, Sendable {
     /// How fast world time runs: drift, life cycles, lighting moods.
     case evolutionSpeed
@@ -50,6 +53,22 @@ enum VisualTarget: String, Codable, CaseIterable, Sendable {
     case exposure
     /// Bloom strength (glow around highlights).
     case bloom
+    /// Large-scale domain warp: the forms flow and twist more (4.2).
+    case structureWarp
+    /// Size of every structure: expansion and contraction (4.2).
+    case expansion
+    /// Speed of the fine surface drift (4.2).
+    case surfaceMotion
+    /// White balance of lights and atmosphere: + cooler, − warmer (4.2).
+    case colorTemperature
+    /// Speed of the autonomous camera's drift (4.2).
+    case cameraMotion
+    /// Amplitude of a gentle camera float (4.2). Speeding up the drift
+    /// alone proved imperceptible live: the drift is too slow to compare.
+    case cameraFloat
+
+    /// Whether the offset is added to the base value instead of scaling it.
+    var isAdditive: Bool { self == .colorTemperature || self == .cameraFloat }
 
     /// Allowed offsets. Kept modest on purpose: the environment should feel
     /// like it adapts to the music, not like it is driven by it.
@@ -61,6 +80,16 @@ enum VisualTarget: String, Codable, CaseIterable, Sendable {
         case .particleBrightness: -0.2...0.6
         case .exposure: -0.1...0.25
         case .bloom: -0.2...0.6
+        // Above ~+0.45 the warped surface outruns the marcher's safety
+        // factor and the bounding sphere; keep well inside.
+        case .structureWarp: -0.1...0.4
+        case .expansion: -0.03...0.08
+        case .surfaceMotion: -0.2...2.0
+        case .colorTemperature: -0.6...0.6
+        // Faster camera drift stays gentle: at most +60%.
+        case .cameraMotion: -0.2...0.6
+        // An amplitude (0…1 of `CameraFloat.maximumOffset`), not a factor.
+        case .cameraFloat: 0...1
         }
     }
 }
@@ -91,11 +120,41 @@ struct MappingConfiguration: Codable, Equatable, Sendable {
     /// Starting hypotheses (spec §4.3), at the speeds §4.2 asks for:
     /// large-scale geometry slow, lighting moderate, particles quick.
     static let standard = MappingConfiguration(routes: [
+        // Sub-bass: large-scale structural deformation, the slowest response.
+        MappingRoute(source: .subBass, target: .structureWarp,
+                     curve: ResponseCurve(lower: 0.15, upper: 0.85, gamma: 1.3), amount: 0.35, attack: 2.5, release: 6.0),
         // Bass and sub-bass deepen the surface deformation, slowly.
         MappingRoute(source: .subBass, target: .deformation,
-                     curve: ResponseCurve(lower: 0.1, upper: 0.8, gamma: 1.2), amount: 0.45, attack: 1.5, release: 4.0),
+                     curve: ResponseCurve(lower: 0.1, upper: 0.8, gamma: 1.2), amount: 0.25, attack: 1.5, release: 4.0),
         MappingRoute(source: .bass, target: .deformation,
-                     curve: ResponseCurve(lower: 0.1, upper: 0.8, gamma: 1.2), amount: 0.3, attack: 1.2, release: 3.5),
+                     curve: ResponseCurve(lower: 0.1, upper: 0.8, gamma: 1.2), amount: 0.25, attack: 1.2, release: 3.5),
+        // Bass: the forms expand a little with sustained bass, and contract
+        // back when it thins (phrases, not beats).
+        MappingRoute(source: .bass, target: .expansion,
+                     curve: ResponseCurve(lower: 0.15, upper: 0.9, gamma: 1.2), amount: 0.06, attack: 1.0, release: 3.0),
+        // Mids move the surface.
+        MappingRoute(source: .mid, target: .surfaceMotion,
+                     curve: ResponseCurve(lower: 0.1, upper: 0.7, gamma: 1.0), amount: 1.2, attack: 0.5, release: 2.0),
+        MappingRoute(source: .lowMid, target: .surfaceMotion,
+                     curve: ResponseCurve(lower: 0.1, upper: 0.7, gamma: 1.0), amount: 0.5, attack: 0.6, release: 2.0),
+        // Colour temperature: a bright spectrum cools the light, heavy bass
+        // warms it. Slow, so it reads as the mood of the passage.
+        MappingRoute(source: .brightness, target: .colorTemperature,
+                     curve: ResponseCurve(lower: 0.35, upper: 0.75, gamma: 1.0), amount: 0.5, attack: 2.0, release: 5.0),
+        MappingRoute(source: .bass, target: .colorTemperature,
+                     curve: ResponseCurve(lower: 0.2, upper: 0.9, gamma: 1.0), amount: -0.35, attack: 2.0, release: 5.0),
+        // Energetic music (loudness moving a lot) makes the camera drift a
+        // little faster; loudness alone adds a touch.
+        MappingRoute(source: .energyVariation, target: .cameraMotion,
+                     curve: ResponseCurve(lower: 0.1, upper: 0.8, gamma: 1.0), amount: 0.4, attack: 3.0, release: 8.0),
+        MappingRoute(source: .loudness, target: .cameraMotion,
+                     curve: ResponseCurve(lower: -45, upper: -10, gamma: 1.0), amount: 0.2, attack: 4.0, release: 8.0),
+        // The camera floats gently while music plays, more when it is loud
+        // and moving. Fades in over seconds; never follows beats.
+        MappingRoute(source: .loudness, target: .cameraFloat,
+                     curve: ResponseCurve(lower: -45, upper: -12, gamma: 1.0), amount: 0.6, attack: 3.0, release: 6.0),
+        MappingRoute(source: .energyVariation, target: .cameraFloat,
+                     curve: ResponseCurve(lower: 0.1, upper: 0.6, gamma: 1.0), amount: 0.4, attack: 3.0, release: 6.0),
         // Overall loudness: a little more light and glow, moderately fast,
         // and a gently quicker world, very slowly.
         MappingRoute(source: .loudness, target: .exposure,

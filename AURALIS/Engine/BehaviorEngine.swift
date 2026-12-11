@@ -15,8 +15,15 @@ struct BehaviorOutput: Equatable, Sendable {
         set { offsets[target.index] = newValue }
     }
 
+    /// Rate multiplier for a clock-like target (surface or camera motion).
+    func rate(_ target: VisualTarget) -> Double { Double(1 + self[target]) }
+
     /// Applies the offsets to a state whose visual values are the
     /// simulation's own (`base`), writing the modulated values into `state`.
+    /// `state`'s structures and palette must be fresh from this step's
+    /// generators: they are scaled and white-balanced in place.
+    /// Rates (`surfaceMotion`, `cameraMotion`) are not applied here: the
+    /// simulation integrates them into its clocks (see `rate(_:)`).
     func apply(base: EnvironmentState, to state: inout EnvironmentState) {
         state.evolutionSpeed = base.evolutionSpeed * (1 + self[.evolutionSpeed])
         state.deformationAmount = base.deformationAmount * (1 + self[.deformation])
@@ -24,20 +31,23 @@ struct BehaviorOutput: Equatable, Sendable {
         state.particleBrightness = base.particleBrightness * (1 + self[.particleBrightness])
         state.exposure = base.exposure * (1 + self[.exposure])
         state.bloomStrength = base.bloomStrength * (1 + self[.bloom])
+        state.warpAmount = base.warpAmount * (1 + self[.structureWarp])
+        state.structureScale = base.structureScale * (1 + self[.expansion])
+        state.colorTemperature = base.colorTemperature + self[.colorTemperature]
+        state.cameraFloat = base.cameraFloat + self[.cameraFloat]
+        state.camera.position += CameraFloat.offset(amplitude: state.cameraFloat, time: state.cameraTime)
+        if state.structureScale != 1 {
+            for index in state.structures.indices { state.structures[index].scale *= state.structureScale }
+        }
+        state.lighting.palette = ColorTemperature.apply(state.colorTemperature, to: state.lighting.palette)
     }
 }
 
 extension VisualTarget {
-    var index: Int {
-        switch self {
-        case .evolutionSpeed: 0
-        case .deformation: 1
-        case .particleFlow: 2
-        case .particleBrightness: 3
-        case .exposure: 4
-        case .bloom: 5
-        }
-    }
+    /// Position in `allCases`, precomputed (evaluated every frame).
+    var index: Int { Self.indices[self] ?? 0 }
+    private static let indices: [VisualTarget: Int] =
+        Dictionary(uniqueKeysWithValues: allCases.enumerated().map { ($1, $0) })
 }
 
 /// Turns smoothed audio features into gradual visual adaptation (spec §4.3,

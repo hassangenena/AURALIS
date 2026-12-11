@@ -147,7 +147,10 @@ struct AudioAnalyzerTests {
         minute.withUnsafeBufferPointer { analyzer.process(mono: $0) { _ in count += 1 } }
         let cpu = threadCPUSeconds() - start
         #expect(count == minute.count / 1024)
-        #expect(cpu < 6, "took \(cpu) s of CPU")
+        // Debug takes ~4–6.5 s here, Release ~0.5 s. Under load the thread
+        // can land on an M1 efficiency core, 2–3× slower per CPU second, so
+        // the limit only guards "far faster than real time" (4× at worst).
+        #expect(cpu < 15, "took \(cpu) s of CPU")
     }
 }
 

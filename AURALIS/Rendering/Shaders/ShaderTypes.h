@@ -77,6 +77,11 @@ typedef struct {
     int particleCount;
     /// Number of valid entries in the structure array (≤ kAuralisMaxStructures).
     int structureCount;
+    /// Clock of the fine surface drift (seconds). Equals world time unless
+    /// music speeds the surface up (milestone 4.2); integrated, never jumps.
+    float surfaceTime;
+    /// Strength of the large-scale domain warp (0.55 = nominal).
+    float warpAmount;
     /// Lighting rig and palette for this frame.
     SceneLighting lighting;
 } FrameUniforms;

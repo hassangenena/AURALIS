@@ -2,6 +2,7 @@ import Foundation
 import Metal
 import ImageIO
 import Testing
+import simd
 @testable import AURALIS
 
 /// Milestone 4.1: the BehaviorEngine's continuous layer and its wiring.
@@ -40,7 +41,9 @@ struct BehaviorEngineTests {
         let output = Self.run(&engine, Self.music, seconds: 30)
         #expect(output.presence > 0.99)
         for target in VisualTarget.allCases {
-            #expect(output[target] > 0, "\(target)")
+            // Colour temperature is bipolar: bright spectrum cools, bass warms.
+            if target.isAdditive { #expect(output[target] != 0, "\(target)") }
+            else { #expect(output[target] > 0, "\(target)") }
             #expect(target.range.contains(output[target]), "\(target)")
         }
     }
@@ -54,9 +57,11 @@ struct BehaviorEngineTests {
         let early = Self.run(&engine, Self.music, seconds: 3)
         let particles = early[.particleFlow] / final[.particleFlow]
         let geometry = early[.deformation] / final[.deformation]
+        let largeScale = early[.structureWarp] / final[.structureWarp]
         let speed = early[.evolutionSpeed] / final[.evolutionSpeed]
         #expect(particles > geometry)
-        #expect(geometry > speed)
+        #expect(geometry > largeScale)
+        #expect(largeScale > speed)
     }
 
     @Test func theWorldEasesBackWhenMusicStops() {
@@ -71,19 +76,22 @@ struct BehaviorEngineTests {
     }
 
     @Test func noTargetJumpsBetweenFrames() {
-        // Start, stop and restart music abruptly; each frame's change must
-        // stay small (continuity, spec §5).
+        // Start, stop and restart music abruptly; each frame's change, as a
+        // fraction of the target's range, must stay small (continuity, §5).
         var engine = BehaviorEngine()
         var previous = engine.output
         var largest: Float = 0
         for segment in [Self.music, AudioFeatures.silent, Self.music] as [AudioFeatures] {
             for _ in 0..<Int(8 / Self.frame) {
                 let output = engine.update(features: segment, dt: Self.frame)
-                for target in VisualTarget.allCases { largest = max(largest, abs(output[target] - previous[target])) }
+                for target in VisualTarget.allCases {
+                    let span = target.range.upperBound - target.range.lowerBound
+                    largest = max(largest, abs(output[target] - previous[target]) / span)
+                }
                 previous = output
             }
         }
-        #expect(largest < 0.02, "largest per-frame change \(largest)")
+        #expect(largest < 0.02, "largest per-frame change \(largest) of a range")
     }
 
     @Test func offsetsAreClampedToEachTargetsRange() {
@@ -124,6 +132,39 @@ struct BehaviorEngineTests {
         for target in VisualTarget.allCases { #expect(abs(at60.output[target] - at30.output[target]) < 1e-4) }
     }
 
+    @Test func cameraFloatIsSmallSmoothAndOffWithoutMusic() {
+        #expect(CameraFloat.offset(amplitude: 0, time: 12.3) == .zero)
+        var largest: Float = 0, largestStep: Float = 0
+        var previous = CameraFloat.offset(amplitude: 1, time: 0)
+        for frame in 1...(60 * 60) {
+            let offset = CameraFloat.offset(amplitude: 1, time: Double(frame) / 60)
+            largest = max(largest, simd_length(offset))
+            largestStep = max(largestStep, simd_length(offset - previous))
+            previous = offset
+        }
+        #expect(largest <= CameraFloat.maximumOffset * 1.4)
+        #expect(largest > CameraFloat.maximumOffset * 0.8)
+        // Peak float speed stays near the autonomous drift's (~0.2 units/s):
+        // under 0.3 units/s, i.e. 5 mm of world per frame at 60 FPS.
+        #expect(largestStep < 0.005)
+    }
+
+    @Test func colorTemperatureShiftsHueNotBrightness() {
+        #expect(ColorTemperature.gains(0) == SIMD3<Float>(1, 1, 1))
+        for t: Float in [-0.6, -0.3, 0.3, 0.6] {
+            let g = ColorTemperature.gains(t)
+            let luminance = simd_dot(g, SIMD3<Float>(0.2126, 0.7152, 0.0722))
+            #expect(abs(luminance - 1) < 1e-5)
+            if t > 0 { #expect(g.z > g.x) } else { #expect(g.x > g.z) }
+        }
+        let palette = LightingState.initial.palette
+        #expect(ColorTemperature.apply(0, to: palette) == palette)
+        let cool = ColorTemperature.apply(0.5, to: palette)
+        #expect(cool.keyColor.z / cool.keyColor.x > palette.keyColor.z / palette.keyColor.x)
+        // Surfaces keep their own colours.
+        #expect(cool.bodyPrimary == palette.bodyPrimary)
+    }
+
     @Test func mappingRoundTripsThroughJSON() throws {
         let data = try JSONEncoder().encode(MappingConfiguration.standard)
         let decoded = try JSONDecoder().decode(MappingConfiguration.self, from: data)
@@ -160,6 +201,35 @@ struct BehaviorWiringTests {
         #expect(state.particleFlow == defaults.particleFlow)
         #expect(state.deformationAmount == defaults.deformationAmount)
         #expect(state.exposure == defaults.exposure)
+        #expect(state.warpAmount == defaults.warpAmount)
+        #expect(state.colorTemperature == 0)
+        // The music-driven clocks run exactly with world time.
+        #expect(state.surfaceTime == state.worldTime)
+        #expect(state.cameraTime == state.worldTime)
+        // Structures are exactly the generator's.
+        let generated = WorldGenerator(seed: 3).structures(at: state.worldTime)
+        #expect(state.structures == generated)
+        #expect(state.camera == AutonomousCameraRig(phaseOffset: Double(state.seed)).camera(
+            at: state.worldTime, framing: state.framing, aspect: state.composition.aspect))
+    }
+
+    @Test func musicSpeedsTheSurfaceAndCameraClocksAndGrowsTheForms() {
+        let simulation = WorldSimulation(seed: 3)
+        simulation.audioFeed = { BehaviorEngineTests.music }
+        var time = 0.0
+        simulation.advance(to: time)
+        for _ in 0..<(20 * 60) { time += 1.0 / 60; simulation.advance(to: time) }
+        let state = simulation.state
+        #expect(state.surfaceTime > state.worldTime * 1.3)
+        #expect(state.cameraTime > state.worldTime * 1.05)
+        #expect(state.warpAmount > EnvironmentState().warpAmount)
+        #expect(state.cameraFloat > 0.5)
+        let generated = WorldGenerator(seed: 3).structures(at: state.worldTime)
+        for (shaped, original) in zip(state.structures, generated) {
+            #expect(shaped.scale > original.scale)
+            #expect(shaped.scale <= original.scale * 1.08 + 1e-5)
+            #expect(shaped.center == original.center)
+        }
     }
 
     @Test func aSecondDisplayInTheSameInstantDoesNotDoubleStep() {
@@ -187,8 +257,12 @@ struct BehaviorRenderTests {
         calm.worldTime = 40
         calm.seed = 3.7
         calm.camera = AutonomousCameraRig().camera(at: calm.worldTime)
+        calm.surfaceTime = calm.worldTime
+        calm.cameraTime = calm.worldTime
         var musical = calm
         engine.output.apply(base: calm, to: &musical)
+        // The surface clock would have run ahead while music played.
+        musical.surfaceTime += 8
 
         let context = try RenderContext()
         let calmPixels = try render(calm, context)
@@ -200,6 +274,27 @@ struct BehaviorRenderTests {
         if let directory = ProcessInfo.processInfo.environment["AURALIS_RENDER_DIR"] {
             try write(calmPixels, to: "\(directory)/behavior-calm.png")
             try write(musicalPixels, to: "\(directory)/behavior-music.png")
+        }
+    }
+
+    @Test func everyTargetAtItsLimitStillRendersCleanly() throws {
+        // All offsets at their upper limits: the most warped, expanded form
+        // the mapping can produce must still render (no holes, no blowout).
+        var extreme = BehaviorOutput()
+        for target in VisualTarget.allCases { extreme[target] = target.range.upperBound }
+        var calm = EnvironmentState()
+        calm.worldTime = 40
+        calm.surfaceTime = 40
+        calm.seed = 3.7
+        calm.camera = AutonomousCameraRig().camera(at: calm.worldTime)
+        var state = calm
+        extreme.apply(base: calm, to: &state)
+        let pixels = try render(state, try RenderContext())
+        let mean = Double(pixels.reduce(0) { $0 + Int($1) }) / Double(pixels.count)
+        // Visible but not blown out (calm frames average ~20–40 of 255).
+        #expect(mean > 10 && mean < 120, "mean \(mean)")
+        if let directory = ProcessInfo.processInfo.environment["AURALIS_RENDER_DIR"] {
+            try write(pixels, to: "\(directory)/behavior-extreme.png")
         }
     }
 
@@ -216,6 +311,7 @@ struct BehaviorRenderTests {
         for frame in 0..<30 {
             step.deltaTime = 1.0 / 30
             step.worldTime = state.worldTime + Double(frame) / 30
+            step.surfaceTime = state.surfaceTime + Double(frame) / 30
             let commandBuffer = try #require(context.commandQueue.makeCommandBuffer())
             try renderer.encodeFrame(into: commandBuffer, state: step, output: texture)
             commandBuffer.commit()

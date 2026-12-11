@@ -15,7 +15,7 @@ struct MetalPipelineTests {
     // MARK: Layout guards (must match the MSL layout of ShaderTypes.h)
 
     @Test func frameUniformsLayoutMatchesMetal() {
-        // 64 (matrix) + 64 (4 × float3) + 8 (float2) + 44 (11 scalars) = 180, padded to 16 → 192,
+        // 64 (matrix) + 64 (4 × float3) + 8 (float2) + 52 (13 scalars) = 188, padded to 16 → 192,
         // then SceneLighting: 10 float3 (160) + atmosphere float4 (16) + 3 shadow casters (48) = 224 → 416.
         #expect(MemoryLayout<SceneLighting>.stride == 224)
         #expect(MemoryLayout<FrameUniforms>.stride == 416)

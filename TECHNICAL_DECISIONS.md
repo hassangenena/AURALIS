@@ -202,4 +202,8 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 
 **Time:** the engine runs on wall-clock steps (capped at 0.25 s), not world time, because it modulates world time itself (evolution speed). It steps only when the simulation does, so it freezes while rendering is paused and resumes where it left off.
 
-**Not yet:** expressive, short-lived reactions (layer B, milestone 4.3) and targets that need shader inputs (large-scale structure, surface motion, colour temperature, camera; milestone 4.2).
+**Speed changes go through integrated clocks (4.2).** Targets that change how fast something moves (surface drift, camera drift) never scale a time value directly, which would make the motion jump when the factor changes. They set the rate of their own clock (`surfaceTime`, `cameraTime`), integrated every step; with no audio the clocks advance exactly with world time.
+
+**Camera: speed alone was not enough (4.2, seen live).** A faster camera drift (up to +0.4 including world speed, about 1.5×) was measured but not perceived: the drift is so slow that there is no reference to compare it with. A gentle float of the camera position was added (at most 0.13 world units, about 1.5° of view, 3.7–6.1 s periods, amplitude fading in over 3 s). The owner found it noticeable and about right.
+
+**Not yet:** expressive, short-lived reactions (layer B, milestone 4.3).
