@@ -102,10 +102,21 @@ final class AudioCaptureController: @unchecked Sendable {
         return 1e9 * Double(info.denom) / Double(info.numer)
     }()
 
+    /// Waits before retrying a failed start (seconds); the last value
+    /// repeats. A start can fail transiently: while the permission prompt
+    /// waits for the user, Core Audio's start call times out (seen live,
+    /// 4.1), and the user's Allow arrives after the failure.
+    let retryDelays: [Double]
+    /// A scheduled retry (controlQueue only).
+    private var pendingRetry: DispatchWorkItem?
+    private var failedAttempts = 0
+
     init(makeSource: @escaping () -> AudioSource = { SystemAudioTap() },
-         isOtherAudioPlaying: @escaping () -> Bool = CoreAudioProperties.isOtherProcessPlayingAudio) {
+         isOtherAudioPlaying: @escaping () -> Bool = CoreAudioProperties.isOtherProcessPlayingAudio,
+         retryDelays: [Double] = [2, 5, 15, 30]) {
         self.makeSource = makeSource
         self.isOtherAudioPlaying = isOtherAudioPlaying
+        self.retryDelays = retryDelays
         controlQueue.setSpecific(key: Self.queueKey, value: ())
     }
 
@@ -131,16 +142,25 @@ final class AudioCaptureController: @unchecked Sendable {
 
     /// Starts capture. Returns at once; failures show in `snapshot().state`.
     func start() {
-        controlQueue.async { self.startOnQueue() }
+        controlQueue.async {
+            self.cancelRetry()
+            self.startOnQueue()
+        }
     }
 
     func stop() {
-        controlQueue.async { self.stopOnQueue() }
+        controlQueue.async {
+            self.cancelRetry()
+            self.stopOnQueue()
+        }
     }
 
     /// Stops and waits until the tap is destroyed (for app termination).
     func stopAndWait() {
-        controlQueue.sync { stopOnQueue() }
+        controlQueue.sync {
+            cancelRetry()
+            stopOnQueue()
+        }
     }
 
     // MARK: - Queue-confined
@@ -154,11 +174,35 @@ final class AudioCaptureController: @unchecked Sendable {
             }
             self.source = source
             watchDefaultOutputDevice()
+            failedAttempts = 0
             shared.withLock { $0 = Snapshot(state: .running) }
         } catch {
-            logger.error("Audio capture failed to start: \(String(describing: error), privacy: .public)")
+            let delay = retryDelays.isEmpty ? nil : retryDelays[min(failedAttempts, retryDelays.count - 1)]
+            failedAttempts += 1
+            logger.error("Audio capture failed to start (attempt \(self.failedAttempts)): \(String(describing: error), privacy: .public)")
             shared.withLock { $0 = Snapshot(state: .failed(String(describing: error))) }
+            if let delay { scheduleRetry(after: delay) }
         }
+    }
+
+    private func scheduleRetry(after delay: Double) {
+        cancelRetry()
+        let retry = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.pendingRetry = nil
+            self.logger.info("Retrying audio capture")
+            self.startOnQueue()
+        }
+        pendingRetry = retry
+        controlQueue.asyncAfter(deadline: .now() + delay, execute: retry)
+    }
+
+    /// Called by every public start/stop: an explicit request replaces any
+    /// scheduled retry and starts the backoff over.
+    private func cancelRetry() {
+        pendingRetry?.cancel()
+        pendingRetry = nil
+        failedAttempts = 0
     }
 
     private func stopOnQueue() {

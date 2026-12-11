@@ -2,7 +2,7 @@
 
 A native macOS app that turns the desktop into a continuously evolving, procedurally generated 3D environment, which will later be influenced by music.
 
-**Status: Phases 1 and 2 are complete: milestones 2.1 (HDR rendering pipeline and bloom), 2.2 (GPU particles), 2.3 (environment composition), 2.4 (materials and lighting), 2.5 (atmosphere), 2.6 (camera and composition) and 2.7 (tuning) are done. Phase 3 (audio) is in progress: 3.1 (analysis core), 3.2 (system audio capture), 3.3 (audio debug window) and 3.4 (verification) are done, so Phase 3 is complete. Audio does not affect the visuals yet (Phase 4).**
+**Status: Phases 1 and 2 are complete: milestones 2.1 (HDR rendering pipeline and bloom), 2.2 (GPU particles), 2.3 (environment composition), 2.4 (materials and lighting), 2.5 (atmosphere), 2.6 (camera and composition) and 2.7 (tuning) are done. Phase 3 (audio) is complete: 3.1 (analysis core), 3.2 (system audio capture), 3.3 (audio debug window) and 3.4 (verification). Phase 4 (music-reactive behaviour) is in progress: 4.1 (BehaviorEngine, continuous adaptation) is done; 4.2 (new visual targets) is next.**
 
 ## What works today
 
@@ -26,6 +26,7 @@ A native macOS app that turns the desktop into a continuously evolving, procedur
 | Multiple displays, Spaces, full-screen apps | **Not supported or tested yet** (Phase 5) |
 | Audio analysis: FFT (vDSP), six frequency bands, RMS, peak, spectral centroid, flux, onset strength, energy variation, dynamic range, smoothing and transient pulses | Implemented and tested with synthetic signals; checked live against a generated test signal (levels, bands, centroid) |
 | System audio capture (Core Audio process tap, TD-019) | Implemented and working live. Off by default: turn on **Audio Analysis** in the menu bar menu and allow **System Audio Recording** when macOS asks. Audio is analysed in memory only, never recorded or sent. With the current ad-hoc signing, macOS asks again after every rebuild. |
+| Music-reactive behaviour, continuous layer (4.1) | Implemented, covered by tests, and seen live with music: while music plays the world eases (over a few seconds) into faster, brighter particles, deeper surface deformation, a little more light and glow and a slightly quicker drift; when it stops it eases back over 5–15 s. No beat-by-beat effects yet (4.3). Mapping is data (`MappingConfiguration`), not yet exposed in settings |
 | Audio debug window | Implemented: menu bar → **Audio Debug…** (⌘D). It shows capture status, six band meters (smoothed bar, raw line), 10 s traces of loudness, brightness, flux with onsets and transient pulses, energy variation and dynamic range, and a raw/smoothed value table. **Freeze** holds the traces. The window costs about 15% of a core while open (Release) and nothing when closed. Features are also logged every 2 s: `log show --info --predicate 'subsystem == "local.auralis.AURALIS" AND category == "Audio"'` |
 
 ## Requirements

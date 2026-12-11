@@ -25,7 +25,7 @@ Rules:
 ## Per-frame flow (30 FPS)
 
 1. `MTKView`'s display link calls `MetalRenderer.draw(in:)` on the main thread.
-2. `WorldSimulation.advance(to:)` turns the time since the last frame into world time and a time step. Gaps longer than 1/15 s are clamped. It also eases the framing toward the current `CompositionLayout` (TD-016) and updates the camera, which aims the anchor at that framing point; then it asks `WorldGenerator` which structures exist at that time (a pure function of seed and time, TD-013), and asks `LightingCycle` for the palette and key light (also a pure function, TD-014).
+2. `WorldSimulation.advance(to:)` first asks its audio feed for the latest smoothed `AudioFeatures` and steps the `BehaviorEngine` by the wall-clock time since the last frame (Phase 4, TD-020); the resulting offsets bend the world's own visual values, including how fast world time runs. It then turns the time since the last frame into world time and a time step. Gaps longer than 1/15 s are clamped. It also eases the framing toward the current `CompositionLayout` (TD-016) and updates the camera, which aims the anchor at that framing point; then it asks `WorldGenerator` which structures exist at that time (a pure function of seed and time, TD-013), and asks `LightingCycle` for the palette and key light (also a pure function, TD-014).
 3. `FrameRenderer.encodeFrame` builds `FrameUniforms` (416 bytes, including the 224-byte `SceneLighting` rig with fog parameters and 3 shadow casters) and the structure array (8 × 192 bytes: structures sorted near to far, lobe positions precomputed, and each with a `SurfaceMaterial` resolved by `Materials` from its family, tint and the palette), both sent with `setBytes`, and encodes:
    - `ParticleSystem.encodeSimulation`: compute; initialises particles on the first frame, then updates them. The buffer is GPU-only.
    - `ScenePass`: two full-screen draws in one render pass:
@@ -56,7 +56,10 @@ The organism's distance function lives in `Shaders/Organism.h`, so the ray-march
     - Text: SwiftUI, refreshed at 4 Hz.
   - 3.4, done: sources pass each chunk's capture time (`AudioChunkTiming`: host time and sample time of its first sample). The controller turns it into `DeliveryStats` in the snapshot: latency (capture → analysis), processing time, chunk size, timeline gaps while audio plays (lost audio), and idle skips in silence (not loss). The debug header and the 2 s log line show them. Bursts of device-change notifications are merged into one restart, 0.2 s after the last.
   - `AudioDebugContent` composes the same pieces from plain data (shapes via Core Graphics), so tests render it offline.
-- **Phase 4:** a `BehaviorEngine` between `AudioFeatures` and `EnvironmentState`.
+- **Phase 4:** a `BehaviorEngine` between `AudioFeatures` and `EnvironmentState` (TD-020).
+  - 4.1, done: `ParameterMapper.swift` holds the mapping as data: `AudioSignal` (bands, loudness, brightness, flux, energy variation) → `VisualTarget` (evolution speed, deformation, particle flow, particle brightness, exposure, bloom) through `MappingRoute`s (response curve, amount, attack, release), collected in a Codable `MappingConfiguration` with a global sensitivity. `BehaviorEngine` (a pure value type) runs each route's envelope, scales everything by a presence envelope (music playing → 1, silence → 0) and clamps each target's summed offset. `WorldSimulation` owns the engine and applies `final = base × (1 + offset)` to the values it chose itself.
+  - `AppState` gives the simulation a feed that returns the capture snapshot's smoothed features only while capture is running, nil otherwise. The engine steps only when the world does, so it freezes with rendering (covered desktop, pause) and resumes without a jump.
+  - The capture controller retries a failed start (2, 5, 15, then every 30 s) until it works or is stopped.
 - **Phase 5:** `DesktopManager` manages one window per display, all sharing one `WorldSimulation` and `RenderContext`.
 
 ## Composition (milestone 2.6, TD-016)

@@ -72,8 +72,10 @@ private final class FakeSource: AudioSource, @unchecked Sendable {
     }
 }
 
-/// Polls `condition` until it holds or `timeout` passes.
-private func eventually(timeout: Duration = .seconds(5), _ condition: () -> Bool) async -> Bool {
+/// Polls `condition` until it holds or `timeout` passes. The timeout is a
+/// ceiling, not a wait: generous because GPU tests compiling shaders in
+/// parallel can starve the fake source's 2 ms timer for seconds.
+private func eventually(timeout: Duration = .seconds(30), _ condition: () -> Bool) async -> Bool {
     let clock = ContinuousClock(), deadline = clock.now + timeout
     while clock.now < deadline {
         if condition() { return true }
@@ -128,6 +130,38 @@ struct AudioCaptureControllerTests {
         if case .failed(let message) = controller.snapshot().state {
             #expect(message.contains("create process tap"))
         }
+    }
+
+    @Test func aFailedStartIsRetriedUntilItWorks() async {
+        // Two transient failures (as while the permission prompt is open),
+        // then success: capture must come up on its own.
+        let attempts = Mutex(0)
+        let controller = AudioCaptureController(
+            makeSource: {
+                let n = attempts.withLock { $0 += 1; return $0 }
+                return n <= 2 ? FakeSource(.tone, failure: .coreAudio(step: "start aggregate device", status: 268451843))
+                              : FakeSource(.tone)
+            },
+            isOtherAudioPlaying: { false }, retryDelays: [0.05])
+        controller.start()
+        let running = await eventually { controller.snapshot().framesAnalysed > 5 }
+        #expect(running)
+        #expect(attempts.withLock { $0 } == 3)
+        controller.stopAndWait()
+    }
+
+    @Test func stoppingCancelsAPendingRetry() async {
+        let attempts = Mutex(0)
+        let controller = AudioCaptureController(
+            makeSource: { attempts.withLock { $0 += 1 }; return FakeSource(.tone, failure: .coreAudio(step: "x", status: -1)) },
+            isOtherAudioPlaying: { false }, retryDelays: [0.3])
+        controller.start()
+        _ = await eventually { attempts.withLock { $0 } >= 1 }
+        controller.stopAndWait()
+        // Under load a retry may already have run; none may run after stop.
+        let atStop = attempts.withLock { $0 }
+        try? await Task.sleep(for: .milliseconds(900))
+        #expect(attempts.withLock { $0 } == atStop)
     }
 
     @Test func stopReleasesTheSourceAndRestartWorks() async {

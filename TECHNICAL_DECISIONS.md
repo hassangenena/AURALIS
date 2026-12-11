@@ -187,3 +187,19 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 
 **Known limitation:** ad-hoc signing makes macOS ask again after every rebuild (TD-007). An Apple Development certificate would fix this.
 
+## TD-020 Music-reactive behaviour: a data-driven route table with per-route envelopes
+
+**Decision (2026-12-11, milestone 4.1):** the BehaviorEngine evaluates a list of routes, each mapping one audio signal to one visual parameter through a response curve, an amount and its own attack/release envelope. Influence is applied as a clamped relative offset on the value the autonomous simulation chose (`final = base × (1 + offset)`), and every route is scaled by one shared "presence" envelope.
+
+**Alternatives compared:**
+- **Hard-coded mapping function:** least code, but not configurable (spec §4.3 asks for configurable, extensible mappings), and every tuning change is a code change.
+- **Route table (chosen):** each spec hypothesis ("sub-bass → large-scale deformation") is one data entry; routes to the same target add up; speeds per route give "different visual properties react at different speeds" (§4.2) directly. Codable, so settings or a tuning file can replace it without code changes.
+- **Full modulation graph** (nodes, combinators, cross-modulation): most expressive, but far more machinery than six to a dozen routes need, and harder to reason about.
+
+**Why relative offsets on the simulation's values:** audio must bend the world's existing behaviour, never replace it (§4.5). With no audio every offset is zero and the world is exactly the autonomous one; the clamp ranges (for example deformation −20…+80%, exposure −10…+25%) keep music from overpowering it.
+
+**Why a presence envelope:** without it, the world would snap between "listening" and "idle" when music starts and stops. Presence rises over ~2 s when non-silent audio arrives and falls over ~6 s after it stops, so the world eases into and out of listening (environmental continuity, §5).
+
+**Time:** the engine runs on wall-clock steps (capped at 0.25 s), not world time, because it modulates world time itself (evolution speed). It steps only when the simulation does, so it freezes while rendering is paused and resumes where it left off.
+
+**Not yet:** expressive, short-lived reactions (layer B, milestone 4.3) and targets that need shader inputs (large-scale structure, surface motion, colour temperature, camera; milestone 4.2).

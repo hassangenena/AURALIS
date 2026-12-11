@@ -39,6 +39,7 @@ final class AppState {
     private(set) var audio = AudioCaptureController.Snapshot()
 
     @ObservationIgnored private var desktopManager: DesktopManager?
+    @ObservationIgnored private var simulation: WorldSimulation?
     @ObservationIgnored private var performanceMonitor: PerformanceMonitor?
     @ObservationIgnored private var statsTimer: Timer?
     @ObservationIgnored private let logger = Logger(subsystem: "local.auralis.AURALIS", category: "App")
@@ -56,7 +57,17 @@ final class AppState {
         do {
             let context = try RenderContext()
             let monitor = PerformanceMonitor()
-            let renderer = try MetalRenderer(context: context, simulation: WorldSimulation(), performance: monitor)
+            let simulation = WorldSimulation()
+            // The world listens to audio only while capture is running; in
+            // every other state it eases back to its own behaviour.
+            let capture = audioCapture
+            simulation.audioFeed = {
+                let snapshot = capture.snapshot()
+                guard case .running = snapshot.state else { return nil }
+                return snapshot.smoothed
+            }
+            let renderer = try MetalRenderer(context: context, simulation: simulation, performance: monitor)
+            self.simulation = simulation
             let manager = DesktopManager(renderer: renderer)
             manager.onRenderingActiveChanged = { [weak self] _ in self?.refreshStatus() }
             desktopManager = manager
@@ -138,6 +149,9 @@ final class AppState {
             let f = audio.smoothed
             let bands = f.bands.values.map { String(format: "%.2f", $0) }.joined(separator: " ")
             audioLogger.info("\(String(format: "%.1f dB peak %.2f centroid %.0f Hz flux %.2f onset %.2f var %.2f DR %.1f dB", f.loudnessDB, f.peak, f.spectralCentroid, f.spectralFlux, f.onsetStrength, f.energyVariation, f.dynamicRange), privacy: .public) bands [\(bands, privacy: .public)] frames \(self.audio.framesAnalysed) onsets \(self.audio.onsetCount) | \(String(format: "latency %.1f ms max %.1f, proc %.0f µs, chunk %d, gaps %d lost %.0f idle skips %d", self.audio.delivery.latencyMs, self.audio.delivery.maxLatencyMs, self.audio.delivery.processingMicroseconds, self.audio.delivery.chunkFrames, self.audio.delivery.gapCount, self.audio.delivery.lostSamples, self.audio.delivery.idleSkips), privacy: .public)")
+            if let behavior = simulation?.behaviorOutput {
+                audioLogger.info("Behavior: \(String(format: "presence %.2f speed %+.2f deform %+.2f flow %+.2f particles %+.2f exposure %+.2f bloom %+.2f", behavior.presence, behavior[.evolutionSpeed], behavior[.deformation], behavior[.particleFlow], behavior[.particleBrightness], behavior[.exposure], behavior[.bloom]), privacy: .public)")
+            }
         }
     }
 

@@ -20,12 +20,25 @@ final class WorldSimulation {
     private let cameraRig: AutonomousCameraRig
     private let worldGenerator: WorldGenerator
     private let lightingCycle: LightingCycle
+    /// Music's influence on the world (Phase 4). Audio only bends values the
+    /// simulation chose itself; see `BehaviorOutput.apply`.
+    private var behavior = BehaviorEngine()
+    /// The world's own visual values, before audio modulation.
+    private let autonomous: EnvironmentState
+    /// Supplies the latest smoothed audio features, or nil when there is no
+    /// usable audio. Read once per step on the main thread.
+    var audioFeed: (@MainActor () -> AudioFeatures?)?
+    /// What the BehaviorEngine produced on the latest step (diagnostics).
+    var behaviorOutput: BehaviorOutput { behavior.output }
+    /// Longest wall-clock gap the BehaviorEngine treats as continuous.
+    static let maximumBehaviorStep: Double = 0.25
 
     init(seed: UInt32 = UInt32.random(in: 0...9999)) {
         var initial = EnvironmentState()
         // Map the integer seed into a float offset used inside noise lookups.
         initial.seed = Float(seed % 10_000) * 0.137
         state = initial
+        autonomous = initial
         cameraRig = AutonomousCameraRig(phaseOffset: Double(initial.seed))
         worldGenerator = WorldGenerator(seed: seed)
         lightingCycle = LightingCycle(seed: seed)
@@ -45,6 +58,11 @@ final class WorldSimulation {
         }
 
         let wallDelta = max(0, timestamp - last)
+        // Audio first: it may change how fast world time runs this step.
+        if wallDelta > 0 {
+            let output = behavior.update(features: audioFeed?(), dt: min(wallDelta, Self.maximumBehaviorStep))
+            output.apply(base: autonomous, to: &state)
+        }
         let step = min(wallDelta, Self.maximumStep) * Double(state.evolutionSpeed)
 
         state.worldTime += step
@@ -58,6 +76,11 @@ final class WorldSimulation {
         state.structures = worldGenerator.structures(at: state.worldTime)
         state.lighting = lightingCycle.lighting(at: state.worldTime)
         return state
+    }
+
+    /// Replaces the music-to-visual mapping without disturbing the world.
+    func setBehaviorMapping(_ configuration: MappingConfiguration) {
+        behavior.setConfiguration(configuration)
     }
 
     /// How quickly the framing follows a new layout (seconds).

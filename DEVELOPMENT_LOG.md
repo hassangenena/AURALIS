@@ -720,3 +720,45 @@ Success criterion (spec): the app shows reliable, real-time audio feature measur
 - Skips during silence count as idle skips, not loss.
 - A continuous timeline reports no gaps.
 
+## 2026-12-11: Milestone 4.1, BehaviorEngine (continuous adaptation)
+
+### Design (TD-020)
+- I compared three mapping approaches: a hard-coded function, a data-driven route table, and a full modulation graph. I chose the route table: configurable (Codable), one entry per spec hypothesis, and each route with its own speed.
+- **`ParameterMapper.swift`:** `AudioSignal`, `VisualTarget` (with clamp ranges), `MappingRoute`, and `MappingConfiguration.standard`, the spec's starting hypotheses limited to parameters the renderer already has:
+  - sub-bass and bass → surface deformation (slow, 1.2–1.5 s attack, 3.5–4 s release);
+  - loudness → exposure and bloom (moderate), and world evolution speed (very slow, 4 s / 8 s);
+  - highs, high-mids and spectral flux → particle flow; highs → particle brightness (fast, 0.2–0.3 s);
+  - spectral brightness → a touch of exposure.
+- **`BehaviorEngine.swift`:** a pure value type that steps each route's envelope, scales the routes by a shared presence envelope (2 s in, 6 s out), sums and clamps per target, and produces `BehaviorOutput`.
+- **Wiring:** `WorldSimulation` owns the engine and applies `base × (1 + offset)` before stepping world time. `AppState` supplies a feed returning smoothed features only while capture runs. Behaviour values join the 2 s audio log line ("Behavior: presence … speed … deform …").
+
+### Problems found and fixed
+1. **Capture never recovered from a start that failed while the permission prompt was open.** On a fresh build, `AudioDeviceStart` waited for the user, then failed with a Mach receive timeout (`0x10004003`). The user's Allow came after that, and the app stayed failed. The controller now retries a failed start after 2, 5, 15 and then every 30 s. An explicit start or stop cancels the pending retry and resets the backoff. Seen live: the attempt failed at 17:01:18, the retry 2 s later started capture.
+2. **Audio controller tests timed out under load.** The new GPU render test runs alongside them and compiles shaders. That starved the fake source's 2 ms timer for seconds (load average above 30). The polling ceiling is now 30 s instead of 5 s; passing tests are no slower. The retry-cancellation test compares attempt counts before and after stop instead of assuming exactly one.
+
+### Tests: 118 of 118 pass (16 new), three runs in a row
+- **Engine:**
+  - no audio leaves the world untouched;
+  - music raises every target within its range;
+  - geometry responds slower than particles, evolution speed slowest;
+  - the world eases back after music stops (still more than half after 1 s, none after 40 s);
+  - no per-frame jump above 0.02 when music starts and stops abruptly;
+  - clamping; sensitivity scaling; determinism; frame-rate independence; JSON round trip.
+- **Wiring:**
+  - music bends the simulation's values and quickens world time;
+  - without audio the world keeps evolving exactly as before;
+  - a second display rendering the same instant does not double-step the engine.
+- **Render:** the same moment rendered calm and with settled music. The musical frame is visibly different and brighter (more glow, deeper surface relief, busier particles); with `TEST_RUNNER_AURALIS_RENDER_DIR` both are written as PNGs.
+- **Capture:** a failed start is retried until it works; stopping cancels a pending retry.
+
+### Live check (Release, the owner's music, desktop visible)
+- **Music at −13 dB, heavy bass (bands 0.77–0.98):** presence reached 0.82 after ~3 s and 1.0 after ~10 s. Settled offsets: speed +0.23, deformation +0.75 (range limit 0.8), particle flow +0.84…+1.02, particle brightness +0.25, exposure +0.14, bloom +0.31.
+- **After the music stopped:** particles back to 0 in ~4 s, deformation +0.23 at 4 s and +0.01 at 12 s, presence 0.17 at 12 s.
+- **The owner watched it and confirmed** the world became busier and brighter with deeper deformation while music played, and calmed down gradually afterwards.
+- **The engine freezes while the desktop is covered** (rendering idle), by design. It resumes from where it was.
+- **Frame rate unchanged:** 30 FPS, GPU 6.6–7.6 ms.
+
+### Known issues and follow-ups
+- **Loud, bass-heavy music almost saturates deformation** (0.75 of 0.8). Without adaptive normalization, quiet and loud tracks differ a lot. Tuning is milestone 4.4.
+- **Sustained music gives a nearly constant offset.** That is by design for layer A; the musical events (layer B) come in 4.3.
+
