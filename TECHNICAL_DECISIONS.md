@@ -106,3 +106,22 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
   - A per-pixel ray-versus-column cull.
   - A sample count proportional to the fog span: rays ending on the nearby anchor use 1–2 samples.
 - **Result:** about +0.4 ms offscreen against 2.4. Live headroom against the 10 ms budget is now small; option (d) is the next step if 2.6 and 2.7 need room.
+
+## TD-016 Composition: measured calm zones, an aimed camera and a post-process calm mask
+- **Problem:** milestone 2.6. The environment sits behind desktop icons, the menu bar and the Dock. The subject should sit in the open area, and those zones should stay quiet so labels remain legible. The camera should feel composed, not just orbit.
+- **Where the zones come from (options):**
+  - (a) Exact icon positions through Accessibility (Finder's desktop elements). Needs a permission prompt; that belongs to Phase 5.
+  - (b) Listing `~/Desktop`. Triggers a privacy (TCC) prompt and still gives no positions.
+  - (c) Screen geometry plus Finder's preferences: menu bar and Dock exactly from `NSScreen.frame` minus `visibleFrame`; an estimated band of two icon columns on the right, sized from Finder's icon size and grid spacing; the Stage Manager strip from an undocumented `com.apple.WindowManager` key, best effort.
+- **Chosen: (c)** for now; (a) stays the Phase 5 upgrade. The layout is a pure value type (`CompositionLayout`), built by `DesktopLayoutReader` and rebuilt on screen-parameter changes.
+- **Framing:** the camera aims so the anchor projects onto the centre of the open area (clamped to ±0.35 NDC), plus a ±0.05 wander. The aim is solved directly from the projection, with two correction steps, so it is exact at any offset. The framing eases toward a new layout with a 4 s time constant, so a Dock change never jumps the view.
+- **Camera paths:**
+  - The azimuth rate swells and ebbs over about 12 minutes (0.0135–0.0765 rad/s), giving long lingering passages between slow sweeps.
+  - A framing dolly backs the camera off (up to 0.5 units, with a soft knee) when the organism's lobes would extend beyond about 60% of the frame height. It uses the same lobe orbits as the renderer.
+  - The orbit stays within 5.1–6.0 units, inside every middle-layer structure's bounds (≥ 6.15).
+- **Calm treatment:** applied in the final composite after bloom and before tone mapping, so glow spilling into a zone is quieted too.
+  - Inside a zone: a 30% desaturation, a highlight compressor (`c / (1 + 3c)`) and 12% dimming. The dark background barely changes, so the zones never read as boxes.
+  - A 9%-of-width feather outside each zone; up to 4 rectangles in `PostUniforms`.
+- **Rejected:** darkening the scene itself inside zones (costs the ray-march nothing but needs per-pixel zone tests in two shaders), and pushing structures away from zones in world space (fights the camera motion).
+- **Cost:** about +0.1 ms offscreen for the calm mask. Reframing changes cost by ±0.5 ms depending on how much of the frame the forms cover.
+

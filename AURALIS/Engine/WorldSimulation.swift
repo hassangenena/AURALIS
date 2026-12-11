@@ -50,10 +50,28 @@ final class WorldSimulation {
         state.worldTime += step
         state.deltaTime = step
         state.frameIndex &+= 1
-        state.camera = cameraRig.camera(at: state.worldTime)
+        // Ease the framing toward the layout's subject position (~4 s time
+        // constant, in wall-clock terms of the step).
+        let blend = Float(1 - exp(-step / Self.framingTimeConstant))
+        state.framing += (state.composition.subjectPosition - state.framing) * blend
+        state.camera = cameraRig.camera(at: state.worldTime, framing: state.framing, aspect: state.composition.aspect)
         state.structures = worldGenerator.structures(at: state.worldTime)
         state.lighting = lightingCycle.lighting(at: state.worldTime)
         return state
+    }
+
+    /// How quickly the framing follows a new layout (seconds).
+    static let framingTimeConstant: Double = 4
+
+    /// Sets the screen layout to compose for (calm zones, subject placement).
+    /// The camera framing eases toward it over a few seconds. Before the
+    /// first frame it applies immediately, so launch does not start with a pan.
+    func setComposition(_ layout: CompositionLayout) {
+        state.composition = layout
+        if lastTimestamp == nil && state.frameIndex == 0 {
+            state.framing = layout.subjectPosition
+            state.camera = cameraRig.camera(at: state.worldTime, framing: state.framing, aspect: layout.aspect)
+        }
     }
 
     /// Forgets the previous timestamp so the next `advance` call starts a new

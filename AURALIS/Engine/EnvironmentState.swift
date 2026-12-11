@@ -53,6 +53,14 @@ struct EnvironmentState: Equatable, Sendable {
 
     /// Camera that observes the world this frame.
     var camera = CameraState()
+
+    // MARK: Composition
+
+    /// The screen being composed for: calm zones and subject placement (2.6).
+    var composition = CompositionLayout.unconstrained
+    /// Where the camera currently frames the anchor (NDC). Eases toward
+    /// `composition.subjectPosition`, so a layout change never jumps the view.
+    var framing = SIMD2<Float>.zero
 }
 
 /// Minimal camera description shared between the simulation and renderer.

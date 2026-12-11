@@ -24,6 +24,20 @@ final class PostProcessPass {
         blur.edgeMode = .clamp
     }
 
+    /// Soft edge around calm zones: 9% of the screen width, wide enough that
+    /// the treatment fades in rather than starting at a visible line.
+    static let calmFeather: Float = 0.09
+
+    /// The layout's zones as shader rectangles (x0, y0, x1, y1), zero-padded.
+    static func calmZones(_ layout: CompositionLayout)
+        -> (SIMD4<Float>, SIMD4<Float>, SIMD4<Float>, SIMD4<Float>) {
+        var rects = [SIMD4<Float>](repeating: .zero, count: Int(kAuralisMaxCalmZones))
+        for (index, zone) in layout.zones.prefix(rects.count).enumerated() where !zone.isEmpty {
+            rects[index] = SIMD4(zone.minX, zone.minY, zone.maxX, zone.maxY)
+        }
+        return (rects[0], rects[1], rects[2], rects[3])
+    }
+
     func encode(into commandBuffer: MTLCommandBuffer, targets: SceneTargets,
                 output: MTLTexture, state: EnvironmentState) {
         var post = PostUniforms(
@@ -32,7 +46,11 @@ final class PostProcessPass {
             bloomStrength: state.bloomStrength,
             exposure: state.exposure,
             vignette: state.vignette,
-            _padding0: 0, _padding1: 0)
+            calmStrength: state.composition.calmStrength,
+            calmFeather: Self.calmFeather,
+            calmZones: Self.calmZones(state.composition),
+            aspect: state.composition.aspect,
+            _padding0: 0, _padding1: 0, _padding2: 0)
 
         // 1. Bright-pass + 4× downsample.
         let prefilter = MTLRenderPassDescriptor()

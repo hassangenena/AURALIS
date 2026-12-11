@@ -67,6 +67,7 @@ final class DesktopManager {
         window.orderFrontRegardless()
 
         observeOcclusion(of: window)
+        renderer.simulation.setComposition(DesktopLayoutReader.layout(for: screen))
         self.window = window
         self.metalView = view
         isShown = true
@@ -161,5 +162,8 @@ final class DesktopManager {
             logger.info("Screen changed; resizing desktop window to \(Int(screen.frame.width))×\(Int(screen.frame.height)) pt")
             window.setFrame(screen.frame, display: true)
         }
+        // The Dock or menu bar may have moved or resized even when the frame
+        // did not; the camera eases to the new framing.
+        renderer.simulation.setComposition(DesktopLayoutReader.layout(for: screen))
     }
 }

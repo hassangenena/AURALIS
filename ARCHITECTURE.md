@@ -25,14 +25,14 @@ Rules:
 ## Per-frame flow (30 FPS)
 
 1. `MTKView`'s display link calls `MetalRenderer.draw(in:)` on the main thread.
-2. `WorldSimulation.advance(to:)` turns the time since the last frame into world time and a time step. Gaps longer than 1/15 s are clamped. It also updates the camera, asks `WorldGenerator` which structures exist at that time (a pure function of seed and time, TD-013), and asks `LightingCycle` for the palette and key light (also a pure function, TD-014).
+2. `WorldSimulation.advance(to:)` turns the time since the last frame into world time and a time step. Gaps longer than 1/15 s are clamped. It also eases the framing toward the current `CompositionLayout` (TD-016) and updates the camera, which aims the anchor at that framing point; then it asks `WorldGenerator` which structures exist at that time (a pure function of seed and time, TD-013), and asks `LightingCycle` for the palette and key light (also a pure function, TD-014).
 3. `FrameRenderer.encodeFrame` builds `FrameUniforms` (416 bytes, including the 224-byte `SceneLighting` rig with fog parameters and 3 shadow casters) and the structure array (8 × 192 bytes: structures sorted near to far, lobe positions precomputed, and each with a `SurfaceMaterial` resolved by `Materials` from its family, tint and the palette), both sent with `setBytes`, and encodes:
    - `ParticleSystem.encodeSimulation`: compute; initialises particles on the first frame, then updates them. The buffer is GPU-only.
    - `ScenePass`: two full-screen draws in one render pass:
      - The ray-march of every structure whose bounding sphere the ray crosses, stopping at the nearest surface. It writes HDR colour (`rgba16Float`; misses black, halo amount in alpha) and depth (`r32Float`, distance along the ray).
      - The atmosphere draw (`Atmosphere.metal`). It reads both with framebuffer fetch and writes the sky, the noise-shaped fog volume, key-light scattering with shafts, and halos (TD-015).
    - `ParticleSystem.encodeDraw`: point sprites added onto the HDR target, faded by comparing their depth with the scene depth.
-   - `PostProcessPass`: bright-pass at quarter resolution, `MPSImageGaussianBlur`, then the composite (exposure, vignette, ACES tone mapping, dithering) into the drawable.
+   - `PostProcessPass`: bright-pass at quarter resolution, `MPSImageGaussianBlur`, then the composite (exposure, calm zones, vignette, ACES tone mapping, dithering) into the drawable.
 4. The command buffer's completion handler records GPU time into `PerformanceMonitor`.
 
 The intermediate targets (`SceneTargets`) are created once per drawable size. No GPU resources are allocated per frame; the CPU builds a few small arrays (at most 8 structures) per frame.
@@ -48,3 +48,10 @@ The organism's distance function lives in `Shaders/Organism.h`, so the ray-march
 - **Phase 3:** an `Audio/` module (capture with ScreenCaptureKit, FFT with vDSP, feature extraction) running off the main thread and publishing `AudioFeatures`.
 - **Phase 4:** a `BehaviorEngine` between `AudioFeatures` and `EnvironmentState`.
 - **Phase 5:** `DesktopManager` manages one window per display, all sharing one `WorldSimulation` and `RenderContext`.
+
+## Composition (milestone 2.6, TD-016)
+- `DesktopLayoutReader` (Desktop) measures the screen: menu bar and Dock from `frame`/`visibleFrame`, an estimated icon band from Finder's preferences, and the Stage Manager strip (best effort).
+- It produces a `CompositionLayout` (Engine, pure value), which `DesktopManager` passes to `WorldSimulation.setComposition` on show and on screen changes. It is stored in `EnvironmentState.composition`.
+- `WorldSimulation` eases `EnvironmentState.framing` toward the layout's subject position; `AutonomousCameraRig.camera(at:framing:aspect:)` aims the anchor there.
+- `PostProcessPass` uploads the zones as up to 4 rectangles in `PostUniforms`, and the composite quiets them.
+

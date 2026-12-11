@@ -360,3 +360,73 @@ The final build's live run idled after 10 seconds, because the desktop became co
 - Shafts are clear only when the light is behind or beside a structure, which is rare with the light usually above the frame. This is by design (calm), but worth judging live.
 - With exaggerated scattering, faint arcs from the sample spacing are visible. They aren't visible at the shipped strengths.
 - The mist banks are subtle at desktop scale.
+
+## 2026-12-11: Milestone 2.6, camera and composition (TD-016)
+
+### What was done
+- **Composition layout** (`Engine/CompositionLayout.swift`, new): calm zones as normalized rectangles, and the subject position (the centre of the open area between side bands and bars, clamped to ±0.35 NDC). Pure and tested.
+- **Desktop measurement** (`Desktop/DesktopLayoutReader.swift`, new):
+  - menu bar and Dock exactly from `frame` minus `visibleFrame` (the Dock on any side);
+  - an icon band of two columns on the right, sized from Finder's `DesktopViewSettings` (this Mac: icon 60, grid 24 → 226 pt), with defaults when unreadable;
+  - the Stage Manager strip (190 pt) when `com.apple.WindowManager GloballyEnabled` is set (undocumented, best effort).
+  - `DesktopManager` sets it when the window is shown and on every screen-parameter change.
+- **Camera** (`Rendering/Camera.swift`):
+  - aims so the anchor lands on the framing point (exact, through two projection corrections), plus a slow ±0.05 wander;
+  - framing eases toward a new layout over about 4 s, and applies instantly before the first frame;
+  - orbit speed swells and ebbs (lingering ↔ slow sweep, period about 12 minutes);
+  - a framing dolly keeps the organism within about 60% of the frame height when its lobes spread or one swings toward the lens;
+  - distance range 5.1–6.0 (base 5.3 ± 0.2, plus a push of up to 0.5).
+- **Calm zones in the composite** (`Post.metal`, `PostProcessPass.swift`, `ShaderTypes.h`): up to 4 feathered rectangles. Inside them, bright content is compressed, desaturated and slightly dimmed.
+
+### Problems found and fixed
+1. **The first calm treatment read as boxes.** Dimming everything by 40% darkened the background visibly at the zone edges. It now mostly compresses bright content (`c / (1 + 3c)`), dims by only 12%, and the feather widened from 4% to 9% of the width.
+2. **The organism overfilled the frame** at some moments (t = 300 s, 640 s), with a lobe close to the lens. A first rule scaled distance with the lobes' total reach; it didn't help, because the problem was nearness, not size. Replaced by a projected-extent rule: for each lobe sphere, the distance needed to keep it within 62% of the half-height.
+3. **Aiming error at large offsets.** The small-angle aim missed by more than 0.09 NDC at a framing of (0.3, −0.2), found by a new test. Fixed with two correction steps against the measured projection.
+4. **Measurement:** one run with the laptop layout read 7.46 ms. Repeated runs with each part isolated gave 4.7–5.4 ms, so it was an outlier (GPU clock).
+
+### Measurements (1080×675, offscreen, full clock, minimum of 6)
+
+| | GPU |
+|---|---|
+| 2.5 (HEAD `177ca37`) | 5.36–5.45 ms |
+| 2.6, no calm zones, centred | 4.52–4.72 ms |
+| 2.6, laptop calm zones only | 4.84 ms |
+| 2.6, laptop framing only | 5.43 ms |
+| 2.6, laptop zones and framing | 4.83 ms |
+
+- The calm mask costs about +0.1 ms.
+- 2.6 is cheaper than 2.5 overall because the camera sits a little farther back on average, so the forms cover fewer pixels.
+- Reframing changes what is in view; its effect (±0.5 ms) is about the size of the run-to-run noise.
+
+**Live:** not measured. The app went idle 9 s after launch (`visible=false`: desktop covered or screen locked), as in 2.5. On this Mac the layout logged 4 calm zones, icon band 226 pt and Stage Manager strip 190 pt. The subject sits at (−0.02, 0.03), because the strip on the left and the icons on the right nearly balance.
+
+### Tests: 54 of 54 pass (11 new, 2 changed)
+- **Composition:**
+  - zones from a bottom-Dock screen;
+  - subject placement;
+  - left Dock and Stage Manager;
+  - degenerate inputs;
+  - icon-band limits;
+  - eased framing without jumps.
+- **Camera:**
+  - the anchor stays within the wander of the framing point for 24 h at three framings;
+  - the framing push is bounded (≤ 6.0) and smooth;
+  - the orbit both lingers and sweeps;
+  - the distance shell tightened to 5.1–6.0.
+- **Rendering:**
+  - a calm zone quiets its region and leaves pixels beyond the feather unchanged;
+  - zones map to shader rectangles;
+  - `PostUniforms` layout is 112 bytes.
+
+### Visual check
+- Offscreen renders of 6 moments with the laptop layout:
+  - the organism sits left of the icon band in every frame and no longer overfills it;
+  - the zones aren't visible as shapes; bright forms passing into them are softened.
+
+### Known issues and limits
+- **The icon band is an estimate.** Icons placed elsewhere, or more than two columns of them, aren't covered. Exact positions need Accessibility (Phase 5).
+- **Stage Manager detection uses an undocumented key**, and with Stage Manager's "hide desktop items" setting the icon band may be unnecessary.
+- **Only the main screen is composed** (Phase 5: per display).
+- **Live cost of 2.5 and 2.6 is still unmeasured** in a session where the desktop stays visible.
+- The framing dolly reads the anchor's lobe orbits on the CPU every frame (5 spheres): negligible, but it duplicates the renderer's lobe formula through `FrameRenderer.organismLobes`.
+

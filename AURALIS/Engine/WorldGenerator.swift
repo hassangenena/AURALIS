@@ -139,7 +139,8 @@ struct WorldGenerator: Sendable {
             drift = 0.012
         case .middle:
             layerAzimuth = .pi / 3
-            // Bounds stay outside the camera orbit (≤ 5.65) and inside 14.35.
+            // Bounds (nearest 6.15) stay outside the camera orbit (≤ 6.0 with the
+            // 2.6 size-compensating dolly) and inside 14.35.
             distance = 9 + 2.5 * r(1)
             elevation = (r(2) * 2 - 1) * 0.55
             scale = 0.7 + 0.25 * r(4)

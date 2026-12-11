@@ -7,30 +7,98 @@ import simd
 /// are driven by sums of sines with incommensurate frequencies. That gives
 /// motion that never visibly loops but stays smooth and bounded, which is what
 /// a wallpaper needs: the viewer should feel observed movement, not travel.
+///
+/// Composition (milestone 2.6, TD-016): instead of looking at the origin, the
+/// camera aims so the anchor lands at a chosen screen position (`framing`,
+/// from CompositionLayout), with a slow wander around it. The orbit speed
+/// also swells and ebbs over ~12 minutes, so there are long, nearly still
+/// "lingering" passages between slow sweeps.
 struct AutonomousCameraRig: Sendable {
-    var baseDistance: Double = 5.2
+    /// 5.3 ± 0.2, plus up to 0.5 framing push: 5.1…6.0 units.
+    var baseDistance: Double = 5.3
     var phaseOffset: Double = 0
 
-    func camera(at time: Double) -> CameraState {
+    /// Camera at `time`, framing the anchor at `framing` (NDC, x right, y up)
+    /// on a screen of width / height `aspect`.
+    func camera(at time: Double, framing: SIMD2<Float> = .zero, aspect: Float = 1.6) -> CameraState {
         let t = time + phaseOffset
         // Frequencies chosen so their ratios are irrational-ish (no short period).
-        let azimuth = 0.045 * t + 0.35 * sin(0.013 * t)
+        // Azimuth rate = 0.045 + 0.0315·cos(0.009 t): between 0.0135 rad/s
+        // (lingering) and 0.0765 rad/s (a slow sweep).
+        let azimuth = 0.045 * t + 3.5 * sin(0.009 * t)
         let elevation = 0.18 * sin(0.021 * t + 1.3) + 0.06 * sin(0.057 * t)
-        let distance = baseDistance + 0.45 * sin(0.017 * t + 0.4)
+        let orbitDistance = baseDistance + 0.2 * sin(0.017 * t + 0.4)
+        let direction = SIMD3<Float>(Float(cos(elevation) * sin(azimuth)),
+                                     Float(sin(elevation)),
+                                     Float(cos(elevation) * cos(azimuth)))
+        // Keep the subject from overfilling the frame: when its lobes spread
+        // across the view, or one swings toward the lens (perspective blows it
+        // up), the camera eases back. At most maxFramingPush, keeping the
+        // orbit within 6.0 units (WorldGenerator keeps every middle-layer
+        // structure's bounds beyond 6.15).
+        let distance = orbitDistance + framingPush(cameraDirection: direction, distance: orbitDistance, time: time)
 
-        let position = SIMD3<Float>(
-            Float(distance * cos(elevation) * sin(azimuth)),
-            Float(distance * sin(elevation)),
-            Float(distance * cos(elevation) * cos(azimuth))
-        )
-        // Let the look-at point wander slightly so the subject is not pinned
-        // to the exact centre of the frame.
-        let target = SIMD3<Float>(
-            Float(0.25 * sin(0.031 * t)),
-            Float(0.15 * sin(0.023 * t + 2.0)),
-            0
-        )
+        let position = direction * Float(distance)
+
+        // Where the anchor should appear: the framing point plus a slow wander,
+        // so the subject is never pinned to one spot of the frame.
+        let wander = SIMD2<Float>(Float(0.05 * sin(0.031 * t)), Float(0.04 * sin(0.023 * t + 2.0)))
+        let screen = framing + wander
+
+        // Aim so the origin projects to `screen`: shift the look-at point
+        // against the desired offset, measured at the anchor's depth. That is
+        // exact only for small offsets, so two corrections against the
+        // measured projection remove the remaining error (< 0.001 NDC).
+        let tanHalfFov = Float(tan(Double(CameraState().verticalFieldOfView) * 0.5))
+        let toAnchor = CameraBasis(camera: CameraState(position: position, target: .zero))
+        let depth = simd_length(position)
+        func aim(_ offset: SIMD2<Float>) -> SIMD3<Float> {
+            -toAnchor.right * (offset.x * depth * aspect * tanHalfFov) - toAnchor.up * (offset.y * depth * tanHalfFov)
+        }
+        var offset = screen
+        var target = aim(offset)
+        for _ in 0..<2 {
+            let basis = CameraBasis(camera: CameraState(position: position, target: target))
+            let local = -position                                       // anchor relative to the camera
+            let ahead = simd_dot(local, basis.forward)
+            guard ahead > 0.1 else { break }
+            let projected = SIMD2(simd_dot(local, basis.right) / (ahead * aspect * tanHalfFov),
+                                  simd_dot(local, basis.up) / (ahead * tanHalfFov))
+            offset += screen - projected
+            target = aim(offset)
+        }
         return CameraState(position: position, target: target)
+    }
+
+    /// The subject may extend at most this fraction of the frame's
+    /// half-height from its centre (0.62 ≈ the body filling ~60% of the height).
+    static let maxSubjectExtent: Float = 0.62
+    /// The most the camera backs off to keep within that.
+    static let maxFramingPush: Float = 0.5
+    /// Margin for the domain warp and smooth union, which grow the surface
+    /// beyond the lobe spheres by up to ~0.6 units.
+    static let surfaceMargin: Float = 0.6
+
+    /// Extra distance that keeps every part of the anchor (core and lobes,
+    /// on the anchor's own clock: world time, as its seed is 0, TD-013)
+    /// within `maxSubjectExtent` of the frame. For each sphere, the needed
+    /// camera distance is depth-along-view + lateral extent / (tan · limit).
+    /// Smooth (soft knee), so the dolly never jerks.
+    func framingPush(cameraDirection: SIMD3<Float>, distance: Double, time: Double) -> Double {
+        let tanHalfFov = Float(tan(Double(CameraState().verticalFieldOfView) * 0.5))
+        let toCamera = simd_normalize(cameraDirection)
+        var spheres = [SIMD4<Float>(0, 0, 0, 1.05)]                       // core
+        spheres += FrameRenderer.organismLobes(time: time, spread: 1)
+        var needed: Float = 0
+        for sphere in spheres {
+            let centre = SIMD3(sphere.x, sphere.y, sphere.z)
+            let towardCamera = simd_dot(centre, toCamera)                  // closer to the lens: > 0
+            let lateral = simd_length(centre - towardCamera * toCamera) + sphere.w + Self.surfaceMargin
+            needed = max(needed, towardCamera + lateral / (tanHalfFov * Self.maxSubjectExtent))
+        }
+        let shortfall = needed - Float(distance)
+        let soft = 0.5 * (shortfall + (shortfall * shortfall + 0.04).squareRoot())   // smooth max(0, ·)
+        return Double(min(soft, Self.maxFramingPush))
     }
 }
 

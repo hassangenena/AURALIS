@@ -31,7 +31,8 @@ struct MetalPipelineTests {
     }
 
     @Test func postUniformsLayoutMatchesMetal() {
-        #expect(MemoryLayout<PostUniforms>.stride == 32)
+        // 8 + 6 floats (32), 4 calm-zone float4s (64), aspect + 3 padding (16).
+        #expect(MemoryLayout<PostUniforms>.stride == 112)
     }
 
     // MARK: Pipeline
@@ -273,10 +274,41 @@ struct MetalPipelineTests {
         #expect(extent <= 3.0, "lobes reach \(extent)")
     }
 
+    // MARK: Composition (milestone 2.6)
+
+    @Test func calmZoneQuietsOnlyItsRegion() throws {
+        // A calm zone over the left half; same camera, so only the post
+        // treatment differs.
+        var layout = CompositionLayout.unconstrained
+        layout.zones = [.init(minX: 0, minY: 0, maxX: 0.5, maxY: 1, kind: .desktopIcons)]
+        let open = try render(worldTime: 0)
+        let calm = try render(worldTime: 0, composition: layout)
+
+        func energy(_ bytes: [UInt8], columns: Range<Int>) -> Int {
+            var sum = 0
+            for y in 0..<Self.height { for x in columns { sum += luminance(bytes, x: x, y: y) } }
+            return sum
+        }
+        let inside = 0..<(Self.width / 2)
+        let farOutside = (Self.width * 3 / 4)..<Self.width       // beyond the feather
+        #expect(energy(calm, columns: inside) < energy(open, columns: inside) * 9 / 10,
+                "calm zone must be visibly quieter")
+        #expect(energy(calm, columns: farOutside) == energy(open, columns: farOutside),
+                "outside the zone and its feather nothing changes")
+    }
+
+    @Test func calmZonesBecomeShaderRectangles() {
+        let zones = PostProcessPass.calmZones(.typicalLaptop)
+        #expect(zones.0 != .zero && zones.1 != .zero && zones.2 != .zero)
+        #expect(zones.3 == .zero)
+        #expect(PostProcessPass.calmZones(.unconstrained) == (.zero, .zero, .zero, .zero))
+    }
+
     // MARK: Helpers
 
     private func render(worldTime: Double, structures: [StructureState]? = nil,
-                        particleBrightness: Float = 1, lighting: LightingState? = nil) throws -> [UInt8] {
+                        particleBrightness: Float = 1, lighting: LightingState? = nil,
+                        composition: CompositionLayout = .unconstrained) throws -> [UInt8] {
         let context = try RenderContext()
         let renderer = try FrameRenderer(context: context, quality: .standard)
         var state = EnvironmentState()
@@ -285,6 +317,7 @@ struct MetalPipelineTests {
         state.particleBrightness = particleBrightness
         if let structures { state.structures = structures }
         if let lighting { state.lighting = lighting }
+        state.composition = composition
         state.camera = AutonomousCameraRig().camera(at: worldTime)
 
         let texture = try makeOutputTexture(context)

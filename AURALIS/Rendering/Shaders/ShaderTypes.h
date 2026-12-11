@@ -131,6 +131,9 @@ typedef struct {
     simd_float4 velocityAge;
 } Particle;
 
+/// Upper bound on calm zones (CompositionLayout.maxZones).
+#define kAuralisMaxCalmZones 4
+
 /// Constants for the bloom and final composite passes.
 typedef struct {
     /// 1 / size of the texture being sampled, in texels.
@@ -143,8 +146,18 @@ typedef struct {
     float exposure;
     /// 0 = no vignette, 1 = strong darkening toward the corners.
     float vignette;
+    /// How strongly calm zones are quieted (0 = off, 1 = nominal). Milestone 2.6.
+    float calmStrength;
+    /// Soft edge around each calm zone, as a fraction of the screen WIDTH.
+    float calmFeather;
+    /// Calm zones in UV space (x0, y0, x1, y1; origin top-left, y down).
+    /// Unused entries are zero (empty).
+    simd_float4 calmZones[kAuralisMaxCalmZones];
+    /// Screen width / height (to make the feather round, not stretched).
+    float aspect;
     float _padding0;
     float _padding1;
+    float _padding2;
 } PostUniforms;
 
 #endif
