@@ -9,11 +9,21 @@ import Dispatch
 /// system tap.
 protocol AudioSource: AnyObject {
     /// Starts delivering audio. `deliver` runs on `queue` with a buffer list
-    /// that is valid only for the duration of the call, and its format.
+    /// that is valid only for the duration of the call, its format, and the
+    /// timing of its first sample.
     func start(on queue: DispatchQueue,
-               deliver: @escaping (UnsafePointer<AudioBufferList>, AudioStreamBasicDescription) -> Void) throws
+               deliver: @escaping (UnsafePointer<AudioBufferList>, AudioStreamBasicDescription, AudioChunkTiming) -> Void) throws
     /// Stops delivery and releases system resources. Safe to call when stopped.
     func stop()
+}
+
+/// When a delivered chunk's first sample was captured (milestone 3.4).
+struct AudioChunkTiming: Sendable, Equatable {
+    /// Host clock (`mach_absolute_time` units) of the first sample.
+    var hostTime: UInt64
+    /// Position of the first sample in the source's sample timeline. A jump
+    /// larger than the previous chunk's length means samples were lost.
+    var sampleTime: Double
 }
 
 /// Errors from audio sources, with the failing step and Core Audio status.

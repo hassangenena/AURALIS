@@ -683,3 +683,40 @@ Success criterion (spec): the app shows reliable, real-time audio feature measur
 - The log matches the earlier 3.2 figures (−25.5 dBFS tones in the right bands; onsets at tone changes and clicks).
 - **Not verified by me: how the live window looks on screen.** The screenshot tool can't reach a menu bar app run from the build folder. The live layers were checked by rendering them in a test.
 
+## 2026-12-11: Milestone 3.4, audio verification
+
+### What was done
+- **Delivery metrics.** Sources now pass each chunk's capture time (`AudioChunkTiming`: Core Audio host time and sample time of its first sample). The controller derives `DeliveryStats`:
+  - latency from capture to the start of analysis (smoothed over ~1 s, plus the worst in the last 5 s);
+  - analysis time per chunk, and chunk size;
+  - timeline gaps while audio is playing, with the samples lost;
+  - "idle skips": discontinuities in digital silence, which lose no audio.
+- They appear in the debug window header and in the 2 s log line.
+- **Device-change restarts are coalesced.** Switching output can fire several notifications at once; capture now restarts once, 0.2 s after the last.
+
+### Measurements (Release, M1 MacBook Air)
+| Check | Result |
+|---|---|
+| Capture start after launch | 0.14–0.16 s after the renderer is ready (6.7 s on the first launch of a new build, while macOS checks the new signature) |
+| Latency, capture → analysis | 32.9 ms steady, worst 33.3 ms; includes the 10.7 ms chunk (512 frames at 48 kHz) |
+| Analysis time | 60–100 µs per chunk (~1% of the chunk's duration) |
+| Lost audio while playing | 0 gaps, test signal and music |
+| Idle skips | a few in the first seconds after start, in silence only |
+| 30-minute soak (16 s test tone every 5 min) | CPU 0.9% mean, 3.3% max; memory 32 MB → 22–24 MB, no growth; 0 gaps; no errors |
+
+- The soak ran with the renderer idle (its window covered), so the CPU figure is capture and analysis alone. The app with the renderer drawing was 7% before audio; together they will be measured when audio drives the visuals (Phase 4).
+
+### Live checks (with the owner)
+- **Output switching** (speakers → Multi-Output Device → speakers): capture restarted on each switch (about 0.5 s) and picked up the audio on the new device, with no gaps. Switching back fired two notifications at once and restarted twice; fixed by the coalescing above. **The fix itself is not verified live**; tests pass.
+- **Permission:**
+  - Revoking the permission did not affect running capture (music still captured at −12 dB). macOS checks it only when the tap starts.
+  - Revoked, then capture restarted from the menu: the status became "permission may be denied" 3 s later, with Open Privacy Settings…
+  - Granted again, then restarted: audio came back at once.
+  - Recovery therefore needs a restart (the menu toggle, an output change, or relaunch). macOS's "Quit & Reopen" in System Settings does that, so the usual path works. The app does not poll the permission.
+- **Stale build found:** when macOS reopened AURALIS after a permission change, Launch Services picked an old Debug build in `build/DerivedData` (from before audio), whose menu had no audio items. It was rebuilt. With several copies of the app on disk, relaunches by macOS may open any of them.
+
+### Tests: 102 of 102 pass (3 new)
+- Delivery stats report latency, chunk size and gaps (fake source skipping ahead every 50 chunks).
+- Skips during silence count as idle skips, not loss.
+- A continuous timeline reports no gaps.
+

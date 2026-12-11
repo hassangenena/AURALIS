@@ -32,7 +32,7 @@ final class SystemAudioTap: AudioSource {
     deinit { stop() }
 
     func start(on queue: DispatchQueue,
-               deliver: @escaping (UnsafePointer<AudioBufferList>, AudioStreamBasicDescription) -> Void) throws {
+               deliver: @escaping (UnsafePointer<AudioBufferList>, AudioStreamBasicDescription, AudioChunkTiming) -> Void) throws {
         stop()
         do {
             try createTap()
@@ -41,8 +41,12 @@ final class SystemAudioTap: AudioSource {
             try createAggregateDevice()
 
             var procID: AudioDeviceIOProcID?
-            try check(AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { _, input, _, _, _ in
-                deliver(input, format)
+            try check(AudioDeviceCreateIOProcIDWithBlock(&procID, aggregateID, queue) { _, input, inputTime, _, _ in
+                // The input timestamp's host time and sample time are valid
+                // for taps; fall back to "now" if the host time is missing.
+                let time = inputTime.pointee
+                let hostTime = time.mFlags.contains(.hostTimeValid) ? time.mHostTime : mach_absolute_time()
+                deliver(input, format, AudioChunkTiming(hostTime: hostTime, sampleTime: time.mSampleTime))
             }, "create IO block")
             ioProcID = procID
             try check(AudioDeviceStart(aggregateID, procID), "start aggregate device")

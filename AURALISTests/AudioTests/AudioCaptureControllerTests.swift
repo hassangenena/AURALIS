@@ -13,6 +13,10 @@ private final class FakeSource: AudioSource, @unchecked Sendable {
     private var timer: DispatchSourceTimer?
     private var phase: Double = 0
     private var sampleIndex = 0
+    private var sampleTime: Double = 0
+    private var chunkIndex = 0
+    /// When > 0, every `dropEvery`th chunk jumps 480 samples ahead.
+    var dropEvery = 0
     let stopCount = Mutex(0)
 
     init(_ signal: Signal, failure: AudioSourceError? = nil) {
@@ -27,7 +31,7 @@ private final class FakeSource: AudioSource, @unchecked Sendable {
         mChannelsPerFrame: 2, mBitsPerChannel: 32, mReserved: 0)
 
     func start(on queue: DispatchQueue,
-               deliver: @escaping (UnsafePointer<AudioBufferList>, AudioStreamBasicDescription) -> Void) throws {
+               deliver: @escaping (UnsafePointer<AudioBufferList>, AudioStreamBasicDescription, AudioChunkTiming) -> Void) throws {
         if let failure { throw failure }
         let frames = 480
         var samples = [Float](repeating: 0, count: frames * 2)
@@ -50,7 +54,11 @@ private final class FakeSource: AudioSource, @unchecked Sendable {
             samples.withUnsafeMutableBytes { bytes in
                 var list = AudioBufferList(mNumberBuffers: 1, mBuffers: AudioBuffer(
                     mNumberChannels: 2, mDataByteSize: UInt32(bytes.count), mData: bytes.baseAddress))
-                deliver(&list, Self.format)
+                // Optionally skip ahead in the timeline every 50 chunks.
+                if dropEvery > 0, chunkIndex > 0, chunkIndex % dropEvery == 0 { sampleTime += 480 }
+                chunkIndex += 1
+                deliver(&list, Self.format, AudioChunkTiming(hostTime: mach_absolute_time(), sampleTime: sampleTime))
+                sampleTime += Double(frames)
             }
         }
         timer.resume()
@@ -171,6 +179,40 @@ struct AudioCaptureControllerTests {
         #expect(CoreAudioProperties.isUserFacing(bundleID: "com.apple.Music", appBundleIDs: apps))
         #expect(!CoreAudioProperties.isUserFacing(bundleID: "com.apple.CoreSpeech", appBundleIDs: apps))
         #expect(!CoreAudioProperties.isUserFacing(bundleID: "com.google.ChromeX", appBundleIDs: apps))
+    }
+
+    @Test func deliveryStatsReportLatencyAndGaps() async {
+        let controller = AudioCaptureController(makeSource: { let s = FakeSource(.tone); s.dropEvery = 50; return s },
+                                                isOtherAudioPlaying: { false })
+        controller.start()
+        let ok = await eventually { controller.snapshot().delivery.gapCount >= 3 }
+        #expect(ok)
+        let d = controller.snapshot().delivery
+        #expect(d.chunkFrames == 480)
+        #expect(d.lostSamples == Double(d.gapCount) * 480)
+        // The fake stamps chunks just before delivery: latency is tiny.
+        #expect(d.latencyMs >= 0 && d.latencyMs < 50)
+        #expect(d.maxLatencyMs >= d.latencyMs * 0.5)
+        #expect(d.processingMicroseconds > 0)
+        controller.stopAndWait()
+    }
+
+    @Test func skipsDuringSilenceAreNotLoss() async {
+        let controller = AudioCaptureController(makeSource: { let s = FakeSource(.zeros); s.dropEvery = 50; return s },
+                                                isOtherAudioPlaying: { false })
+        controller.start()
+        let ok = await eventually { controller.snapshot().delivery.idleSkips >= 3 }
+        #expect(ok)
+        #expect(controller.snapshot().delivery.gapCount == 0)
+        controller.stopAndWait()
+    }
+
+    @Test func aContinuousTimelineHasNoGaps() async {
+        let controller = AudioCaptureController(makeSource: { FakeSource(.tone) }, isOtherAudioPlaying: { false })
+        controller.start()
+        _ = await eventually { controller.snapshot().framesAnalysed > 100 }
+        #expect(controller.snapshot().delivery.gapCount == 0)
+        controller.stopAndWait()
     }
 
     @Test func formatValidationAcceptsFloatAndRejectsInteger() throws {

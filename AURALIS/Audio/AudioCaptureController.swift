@@ -41,6 +41,30 @@ final class AudioCaptureController: @unchecked Sendable {
         var secondsSinceSignal: Double?
         /// Onsets detected since start (raw onset strength crossing 0.5).
         var onsetCount: Int = 0
+        /// Delivery health (milestone 3.4).
+        var delivery = DeliveryStats()
+    }
+
+    /// How promptly and completely audio arrives (milestone 3.4).
+    struct DeliveryStats: Sendable, Equatable {
+        /// Capture of a chunk's first sample → start of its analysis, in ms
+        /// (smoothed over ~1 s). Includes the chunk's own duration.
+        var latencyMs: Double = 0
+        /// Largest latency in the last ~5 s, in ms.
+        var maxLatencyMs: Double = 0
+        /// Analysis time per chunk, in µs (smoothed).
+        var processingMicroseconds: Double = 0
+        /// Frames per delivered chunk (latest).
+        var chunkFrames: Int = 0
+        /// Discontinuities in the sample timeline while audio was playing
+        /// (signal within the last second): real loss of audio.
+        var gapCount: Int = 0
+        /// Samples lost in those gaps.
+        var lostSamples: Double = 0
+        /// Discontinuities during digital silence. With nothing playing,
+        /// Core Audio skips a cycle about once a second (measured live,
+        /// 3.4); no audio is lost, so these are counted apart.
+        var idleSkips: Int = 0
     }
 
     /// After this long of pure zeros while another process plays audio,
@@ -59,6 +83,8 @@ final class AudioCaptureController: @unchecked Sendable {
     // controlQueue-confined.
     private var source: AudioSource?
     private var deviceListener: AudioObjectPropertyListenerBlock?
+    /// A coalesced restart after output changes (controlQueue only).
+    private var pendingDeviceRestart: DispatchWorkItem?
     // ioQueue-confined.
     private var analyzer: AudioAnalyzer?
     private var smoothing = AudioSmoothing()
@@ -67,6 +93,14 @@ final class AudioCaptureController: @unchecked Sendable {
     private var lastPlaybackCheck: Double = -.infinity
     private var otherAudioPlaying = false
     private var previousOnsetStrength: Float = 0
+    private var expectedSampleTime: Double?
+    private var stats = DeliveryStats()
+    private var maxWindowStart: Double = 0
+    private static let hostTicksPerSecond: Double = {
+        var info = mach_timebase_info_data_t()
+        mach_timebase_info(&info)
+        return 1e9 * Double(info.denom) / Double(info.numer)
+    }()
 
     init(makeSource: @escaping () -> AudioSource = { SystemAudioTap() },
          isOtherAudioPlaying: @escaping () -> Bool = CoreAudioProperties.isOtherProcessPlayingAudio) {
@@ -115,8 +149,8 @@ final class AudioCaptureController: @unchecked Sendable {
         stopOnQueue()
         let source = makeSource()
         do {
-            try source.start(on: ioQueue) { [weak self] buffers, format in
-                self?.receive(buffers, format: format)
+            try source.start(on: ioQueue) { [weak self] buffers, format, timing in
+                self?.receive(buffers, format: format, timing: timing)
             }
             self.source = source
             watchDefaultOutputDevice()
@@ -140,12 +174,17 @@ final class AudioCaptureController: @unchecked Sendable {
             lastPlaybackCheck = -.infinity
             otherAudioPlaying = false
             previousOnsetStrength = 0
+            expectedSampleTime = nil
+            stats = DeliveryStats()
+            maxWindowStart = 0
             history.withLock { $0.removeAll() }
             shared.withLock { $0 = Snapshot(state: .stopped) }
         }
     }
 
-    private func receive(_ buffers: UnsafePointer<AudioBufferList>, format: AudioStreamBasicDescription) {
+    private func receive(_ buffers: UnsafePointer<AudioBufferList>, format: AudioStreamBasicDescription,
+                         timing: AudioChunkTiming) {
+        let arrival = mach_absolute_time()
         if analyzer == nil || analyzer?.sampleRate != format.mSampleRate {
             do {
                 analyzer = try AudioAnalyzer(sampleRate: format.mSampleRate)
@@ -172,6 +211,8 @@ final class AudioCaptureController: @unchecked Sendable {
             frames += 1
         }
         let chunkFrames = Double(buffers.pointee.mBuffers.mDataByteSize) / Double(max(format.mBytesPerFrame, 1))
+        let recentlyPlaying = hasSignal || lastSignalTime.map { streamTime - $0 < 1 } ?? false
+        updateDeliveryStats(timing: timing, arrival: arrival, chunkFrames: chunkFrames, playing: recentlyPlaying)
         streamTime += chunkFrames / format.mSampleRate
         if hasSignal { lastSignalTime = streamTime }
 
@@ -196,8 +237,40 @@ final class AudioCaptureController: @unchecked Sendable {
             snapshot.channelCount = Int(format.mChannelsPerFrame)
             snapshot.framesAnalysed += frames
             snapshot.onsetCount += onsets
+            snapshot.delivery = stats
             snapshot.secondsSinceSignal = lastSignalTime.map { streamTime - $0 }
         }
+    }
+
+    /// Latency, processing time and timeline gaps (ioQueue).
+    private func updateDeliveryStats(timing: AudioChunkTiming, arrival: UInt64, chunkFrames: Double, playing: Bool) {
+        let ticks = Self.hostTicksPerSecond
+        let latency = arrival >= timing.hostTime ? Double(arrival - timing.hostTime) / ticks * 1000 : 0
+        let processing = Double(mach_absolute_time() - arrival) / ticks * 1e6
+        let blend = 0.05   // ~1 s at 10 ms chunks
+        if stats.chunkFrames == 0 {
+            stats.latencyMs = latency
+            stats.processingMicroseconds = processing
+        } else {
+            stats.latencyMs += (latency - stats.latencyMs) * blend
+            stats.processingMicroseconds += (processing - stats.processingMicroseconds) * blend
+        }
+        // Max over a ~5 s window: restart the window when it expires.
+        if streamTime - maxWindowStart > 5 { stats.maxLatencyMs = 0; maxWindowStart = streamTime }
+        stats.maxLatencyMs = max(stats.maxLatencyMs, latency)
+        stats.chunkFrames = Int(chunkFrames)
+        // More than half a sample off the expected position counts as a gap.
+        if let expected = expectedSampleTime, abs(timing.sampleTime - expected) > 0.5 {
+            guard playing else {
+                stats.idleSkips += 1
+                expectedSampleTime = timing.sampleTime + chunkFrames
+                return
+            }
+            stats.gapCount += 1
+            stats.lostSamples += max(timing.sampleTime - expected, 0)
+            logger.info("Audio timeline gap: expected sample \(expected, format: .fixed(precision: 0)), got \(timing.sampleTime, format: .fixed(precision: 0))")
+        }
+        expectedSampleTime = timing.sampleTime + chunkFrames
     }
 
     /// The tap's aggregate device is clocked by the output device chosen at
@@ -205,10 +278,19 @@ final class AudioCaptureController: @unchecked Sendable {
     /// rebuilt on the new device.
     private func watchDefaultOutputDevice() {
         var address = CoreAudioProperties.address(kAudioHardwarePropertyDefaultOutputDevice)
+        // Switching output can fire several notifications at once (seen
+        // live, 3.4): restart once, 0.2 s after the last one.
         let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
             guard let self, self.source != nil else { return }
-            self.logger.info("Default output device changed; restarting audio capture")
-            self.startOnQueue()
+            self.pendingDeviceRestart?.cancel()
+            let restart = DispatchWorkItem { [weak self] in
+                guard let self, self.source != nil else { return }
+                self.pendingDeviceRestart = nil
+                self.logger.info("Default output device changed; restarting audio capture")
+                self.startOnQueue()
+            }
+            self.pendingDeviceRestart = restart
+            self.controlQueue.asyncAfter(deadline: .now() + 0.2, execute: restart)
         }
         let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, controlQueue, listener)
         if status == noErr {
@@ -219,6 +301,8 @@ final class AudioCaptureController: @unchecked Sendable {
     }
 
     private func unwatchDefaultOutputDevice() {
+        pendingDeviceRestart?.cancel()
+        pendingDeviceRestart = nil
         guard let listener = deviceListener else { return }
         var address = CoreAudioProperties.address(kAudioHardwarePropertyDefaultOutputDevice)
         let status = AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, controlQueue, listener)

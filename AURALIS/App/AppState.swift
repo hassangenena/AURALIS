@@ -137,7 +137,7 @@ final class AppState {
         if audioTicks % 8 == 0, audio.state == .running {
             let f = audio.smoothed
             let bands = f.bands.values.map { String(format: "%.2f", $0) }.joined(separator: " ")
-            audioLogger.info("\(String(format: "%.1f dB peak %.2f centroid %.0f Hz flux %.2f onset %.2f var %.2f DR %.1f dB", f.loudnessDB, f.peak, f.spectralCentroid, f.spectralFlux, f.onsetStrength, f.energyVariation, f.dynamicRange), privacy: .public) bands [\(bands, privacy: .public)] frames \(self.audio.framesAnalysed) onsets \(self.audio.onsetCount)")
+            audioLogger.info("\(String(format: "%.1f dB peak %.2f centroid %.0f Hz flux %.2f onset %.2f var %.2f DR %.1f dB", f.loudnessDB, f.peak, f.spectralCentroid, f.spectralFlux, f.onsetStrength, f.energyVariation, f.dynamicRange), privacy: .public) bands [\(bands, privacy: .public)] frames \(self.audio.framesAnalysed) onsets \(self.audio.onsetCount) | \(String(format: "latency %.1f ms max %.1f, proc %.0f µs, chunk %d, gaps %d lost %.0f idle skips %d", self.audio.delivery.latencyMs, self.audio.delivery.maxLatencyMs, self.audio.delivery.processingMicroseconds, self.audio.delivery.chunkFrames, self.audio.delivery.gapCount, self.audio.delivery.lostSamples, self.audio.delivery.idleSkips), privacy: .public)")
         }
     }
 

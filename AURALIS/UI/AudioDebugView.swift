@@ -101,7 +101,10 @@ struct AudioDebugHeader: View {
             if snapshot.sampleRate > 0 {
                 Text(String(format: "%.0f Hz · %d ch", snapshot.sampleRate, snapshot.channelCount))
             }
-            Text("\(snapshot.framesAnalysed) frames")
+            if snapshot.delivery.chunkFrames > 0 {
+                Text(String(format: "latency %.0f ms (max %.0f) · %d gaps",
+                            snapshot.delivery.latencyMs, snapshot.delivery.maxLatencyMs, snapshot.delivery.gapCount))
+            }
             if let since = snapshot.secondsSinceSignal {
                 Text(since < 0.5 ? "signal now" : String(format: "last signal %.0f s ago", since))
             } else {

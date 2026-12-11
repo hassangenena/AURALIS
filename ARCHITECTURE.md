@@ -54,6 +54,7 @@ The organism's distance function lives in `Shaders/Organism.h`, so the ray-march
   - `AudioDebugView` (a SwiftUI `Window` opened from the menu) is independent of the Metal renderer and runs only while open.
     - Meters and traces: `AudioShapesNSView`, Core Animation shape layers fed by `AudioTraceGeometry` on a 30 Hz timer.
     - Text: SwiftUI, refreshed at 4 Hz.
+  - 3.4, done: sources pass each chunk's capture time (`AudioChunkTiming`: host time and sample time of its first sample). The controller turns it into `DeliveryStats` in the snapshot: latency (capture → analysis), processing time, chunk size, timeline gaps while audio plays (lost audio), and idle skips in silence (not loss). The debug header and the 2 s log line show them. Bursts of device-change notifications are merged into one restart, 0.2 s after the last.
   - `AudioDebugContent` composes the same pieces from plain data (shapes via Core Graphics), so tests render it offline.
 - **Phase 4:** a `BehaviorEngine` between `AudioFeatures` and `EnvironmentState`.
 - **Phase 5:** `DesktopManager` manages one window per display, all sharing one `WorldSimulation` and `RenderContext`.

@@ -173,6 +173,7 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 - While the prompt is open, tap setup blocks inside Core Audio (on the control queue, so the UI is unaffected).
 - There is no public API to read the decision. While denied, the tap delivers exact zeros.
 - The UI shows "permission may be denied" only when no non-zero sample has arrived since start and a regular app (or its helper process) is playing.
+- Measured in 3.4: macOS checks the permission only when the tap starts. Revoking it does not stop a running capture, and granting it does not revive a denied one; it takes effect at the next start (toggling Audio Analysis, an output change, or relaunch). Changing it in System Settings offers "Quit & Reopen", which restarts the app and so applies it.
 - System daemons are ignored, because `com.apple.CoreSpeech` permanently reports running output while silent. Once any signal has arrived, access is proven and the hint is off until capture restarts.
 
 **Info.plist:**

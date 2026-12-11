@@ -2,7 +2,7 @@
 
 A native macOS app that turns the desktop into a continuously evolving, procedurally generated 3D environment, which will later be influenced by music.
 
-**Status: Phases 1 and 2 are complete: milestones 2.1 (HDR rendering pipeline and bloom), 2.2 (GPU particles), 2.3 (environment composition), 2.4 (materials and lighting), 2.5 (atmosphere), 2.6 (camera and composition) and 2.7 (tuning) are done. Phase 3 (audio) is in progress: 3.1 (analysis core), 3.2 (system audio capture) and 3.3 (audio debug window) are done; verification (3.4) is next. Audio does not affect the visuals yet (Phase 4).**
+**Status: Phases 1 and 2 are complete: milestones 2.1 (HDR rendering pipeline and bloom), 2.2 (GPU particles), 2.3 (environment composition), 2.4 (materials and lighting), 2.5 (atmosphere), 2.6 (camera and composition) and 2.7 (tuning) are done. Phase 3 (audio) is in progress: 3.1 (analysis core), 3.2 (system audio capture), 3.3 (audio debug window) and 3.4 (verification) are done, so Phase 3 is complete. Audio does not affect the visuals yet (Phase 4).**
 
 ## What works today
 
