@@ -33,6 +33,10 @@ final class AppState {
     private(set) var isEnvironmentEnabled = false
     private(set) var isPaused = false
     private(set) var performance = PerformanceSnapshot()
+    /// Whether the user turned audio analysis on (persisted; off by default,
+    /// so the permission prompt appears only when asked for).
+    private(set) var isAudioEnabled = UserDefaults.standard.bool(forKey: AppState.audioEnabledKey)
+    private(set) var audio = AudioCaptureController.Snapshot()
 
     @ObservationIgnored private var desktopManager: DesktopManager?
     @ObservationIgnored private var performanceMonitor: PerformanceMonitor?
@@ -40,6 +44,11 @@ final class AppState {
     @ObservationIgnored private let logger = Logger(subsystem: "local.auralis.AURALIS", category: "App")
     @ObservationIgnored private let performanceLogger = Logger(subsystem: "local.auralis.AURALIS", category: "Performance")
     @ObservationIgnored private var statsTicks = 0
+    @ObservationIgnored let audioCapture = AudioCaptureController()
+    @ObservationIgnored private var audioTimer: Timer?
+    @ObservationIgnored private var audioTicks = 0
+    @ObservationIgnored private let audioLogger = Logger(subsystem: "local.auralis.AURALIS", category: "Audio")
+    nonisolated static let audioEnabledKey = "audioAnalysisEnabled"
 
     /// Builds the GPU stack and shows the environment on the desktop.
     func start() {
@@ -54,6 +63,7 @@ final class AppState {
             performanceMonitor = monitor
             setEnvironmentEnabled(true)
             startStatsTimer()
+            if isAudioEnabled { startAudio() }
         } catch {
             logger.error("Startup failed: \(String(describing: error), privacy: .public)")
             status = .failed(String(describing: error))
@@ -63,6 +73,9 @@ final class AppState {
     func shutDown() {
         statsTimer?.invalidate()
         statsTimer = nil
+        audioTimer?.invalidate()
+        audioTimer = nil
+        audioCapture.stopAndWait()
         desktopManager?.tearDown()
         desktopManager = nil
     }
@@ -81,7 +94,52 @@ final class AppState {
         refreshStatus()
     }
 
+    /// Turns system-audio analysis on or off. The first time it is turned
+    /// on, macOS asks for the System Audio Recording permission.
+    func setAudioEnabled(_ enabled: Bool) {
+        isAudioEnabled = enabled
+        UserDefaults.standard.set(enabled, forKey: Self.audioEnabledKey)
+        if enabled { startAudio() } else { stopAudio() }
+    }
+
     // MARK: Private
+
+    private func startAudio() {
+        audioCapture.start()
+        audioTimer?.invalidate()
+        // The menu shows audio status; 4 Hz is enough for a status line.
+        // (The debug view, 3.3, reads snapshots at display rate itself.)
+        let timer = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.refreshAudio() }
+        }
+        timer.tolerance = 0.05
+        RunLoop.main.add(timer, forMode: .common)
+        audioTimer = timer
+    }
+
+    private func stopAudio() {
+        audioTimer?.invalidate()
+        audioTimer = nil
+        audioCapture.stop()
+        audio = AudioCaptureController.Snapshot()
+    }
+
+    private func refreshAudio() {
+        let previous = audio.state
+        audio = audioCapture.snapshot()
+        if audio.state != previous {
+            audioLogger.info("Audio state: \(String(describing: self.audio.state), privacy: .public)")
+        }
+        // Every 2 s, record the smoothed features (numbers only) so capture
+        // can be checked without the UI:
+        //   log show --predicate 'subsystem == "local.auralis.AURALIS" AND category == "Audio"'
+        audioTicks += 1
+        if audioTicks % 8 == 0, audio.state == .running {
+            let f = audio.smoothed
+            let bands = f.bands.values.map { String(format: "%.2f", $0) }.joined(separator: " ")
+            audioLogger.info("\(String(format: "%.1f dB peak %.2f centroid %.0f Hz flux %.2f onset %.2f var %.2f DR %.1f dB", f.loudnessDB, f.peak, f.spectralCentroid, f.spectralFlux, f.onsetStrength, f.energyVariation, f.dynamicRange), privacy: .public) bands [\(bands, privacy: .public)] frames \(self.audio.framesAnalysed) onsets \(self.audio.onsetCount)")
+        }
+    }
 
     private func refreshStatus() {
         guard let desktopManager else { return }

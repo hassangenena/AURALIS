@@ -135,3 +135,54 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 - **Budget, restated:** keep saturated throughput at or below about 6 ms per frame at 1080×675 on the M1 (18% of a 30 FPS frame). The live figure remains a health check: 30.0 FPS and live GPU time below the frame interval.
 - **Consequence:** small shader optimizations can only be judged this way; several that looked like gains or losses earlier were noise.
 
+## TD-018 Audio analysis: 4096/1024 vDSP FFT, calibrated bands, relative flux
+- **Window and hop:** 4096 samples (85 ms at 48 kHz) analysed every 1024 (21 ms).
+  - 2048 samples would halve the latency, but its 23 Hz bins leave the 20–60 Hz sub-bass band with fewer than two bins; 4096 gives it three.
+  - The world reacts on a scale of hundreds of milliseconds, so 85 ms of window is acceptable; onsets are still placed to within one 21 ms hop.
+  - Band edges are soft: the Hann main lobe is ±2 bins (±23 Hz).
+- **Calibration:** the one-sided power spectrum sums to the signal's mean square, so band levels and RMS share one dBFS scale (a full-scale sine reads −3 dB). Normalized values map −72…−12 dBFS to 0…1.
+- **Flux:** the rectified magnitude increase divided by the frame's total magnitude. It measures change, not loudness, so quiet and loud music are judged alike.
+- **Onset strength:** flux above its recent median plus twice the mean absolute deviation from it (1 s history), scaled by that deviation. It is reported only after 0.25 s of history. (Changed in 3.2: the original mean + 1.5 standard deviations let dense hits, 4 per second, raise their own threshold, and caught 12 of 19 clicks.)
+- **Silence** is treated as a zero spectrum, so the first sound after a pause reads as full change. (Fixed in 3.2: before, the first frame after silence had flux 0, so the first hit after every pause was missed.)
+- **Energy variation:** the coefficient of variation of RMS over 2 s. **Dynamic range:** 95th minus 10th percentile of short-term loudness over 3 s.
+- **Smoothing:** attack/release envelopes and exponential smoothers, all `dt`-based (independent of the update rate), plus a transient detector with a refractory time and an exponential decay, so a stream of onsets cannot pin the pulse at 1. Per-visual-parameter response speeds belong to the BehaviorEngine (Phase 4); this layer only removes jitter.
+- **Silence gate** at −60 dBFS: band and spectral features read zero and the centroid holds its last value.
+- **Cost:** 20.8 µs per frame in Release, about 0.1% of one core at real time.
+
+## TD-019 Audio capture: Core Audio process tap instead of ScreenCaptureKit
+**Decision (owner, 2026-12-11):** capture system audio with a Core Audio process tap. This deviates from the spec, which named ScreenCaptureKit.
+
+**Why:**
+- ScreenCaptureKit delivers audio only as part of a screen-capture stream, under the Screen Recording permission. AURALIS needs sound, not pixels.
+- A process tap is audio-only, under the narrower "System Audio Recording" permission (`kTCCServiceAudioCapture`, prompt text from `NSAudioCaptureUsageDescription`).
+- It also supports per-process include/exclude. The cost is lower-level code: a private aggregate device and an IO block.
+
+**How it works:**
+- A private, unmuted, stereo global tap (`CATapDescription(stereoGlobalTapButExcludeProcesses:)`) excludes AURALIS and any user-excluded apps.
+- The tap sits in a private aggregate device clocked by the default output device, with drift compensation on.
+- An IO block delivers 32-bit float audio. The capture rebuilds itself when the default output device changes.
+- It requires macOS 14.2; the deployment target is 15.0.
+
+**Threading:**
+- Audio arrives on a dedicated IO queue that owns the analyzer. Start, stop and restart run on a separate control queue.
+- They must be separate: Core Audio dispatches IO blocks synchronously, and `AudioDeviceStop` waits for the IO cycle, so stopping from the delivery queue deadlocks.
+- Readers copy a snapshot under a `Mutex`.
+
+**Permission:**
+- Analysis is off by default; the menu toggle starts it, and the first start shows the macOS prompt.
+- While the prompt is open, tap setup blocks inside Core Audio (on the control queue, so the UI is unaffected).
+- There is no public API to read the decision. While denied, the tap delivers exact zeros.
+- The UI shows "permission may be denied" only when no non-zero sample has arrived since start and a regular app (or its helper process) is playing.
+- System daemons are ignored, because `com.apple.CoreSpeech` permanently reports running output while silent. Once any signal has arrived, access is proven and the hint is off until capture restarts.
+
+**Info.plist:**
+- Xcode's generated Info.plist drops `INFOPLIST_KEY_NSAudioCaptureUsageDescription`.
+- The key therefore lives in `Config/AURALIS-Info.plist`, which Xcode merges via `INFOPLIST_FILE`. It sits outside the synchronized `AURALIS/` folder, so it isn't copied as a resource.
+
+**Permitted use:**
+- Buffers are reduced to numbers in memory and discarded.
+- Nothing is recorded, stored, exported or transmitted.
+- No Spotify (or other service) API is used.
+
+**Known limitation:** ad-hoc signing makes macOS ask again after every rebuild (TD-007). An Apple Development certificate would fix this.
+

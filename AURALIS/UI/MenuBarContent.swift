@@ -27,10 +27,38 @@ struct MenuBarContent: View {
 
         Divider()
 
+        Toggle("Audio Analysis", isOn: Binding(get: { appState.isAudioEnabled },
+                                               set: { appState.setAudioEnabled($0) }))
+        if appState.isAudioEnabled {
+            Text(audioLine)
+            if appState.audio.state == .likelyDenied {
+                Button("Open Privacy Settings…") {
+                    if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_AudioCapture") {
+                        NSWorkspace.shared.open(url)
+                    }
+                }
+            }
+        }
+
+        Divider()
+
         Button("Quit AURALIS") {
             NSApplication.shared.terminate(nil)
         }
         .keyboardShortcut("q")
+    }
+
+    private var audioLine: String {
+        let a = appState.audio
+        switch a.state {
+        case .stopped: return "Audio: starting…"
+        case .failed(let message): return "Audio error: \(message)"
+        case .likelyDenied: return "Audio: silent — permission may be denied"
+        case .running:
+            if a.smoothed.isSilent { return "Audio: listening (silence)" }
+            return String(format: "Audio: %.0f dB · bass %.0f%% · bright %.0f%%",
+                          a.smoothed.loudnessDB, a.smoothed.bands.bass * 100, a.smoothed.brightness * 100)
+        }
     }
 
     private var performanceLine: String {

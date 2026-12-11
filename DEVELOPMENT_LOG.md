@@ -505,3 +505,130 @@ The final build's live run idled after 10 seconds, because the desktop became co
 - **Still not watched live for long:** full mood crossfades, structure life cycles, and Pause/Resume and display-sleep handling.
 - Measurements use the throughput method (TD-017). Live figures depend on the clock and are a health check only.
 
+## Phase 3 plan: audio capture and analysis
+
+Success criterion (spec): the app shows reliable, real-time audio feature measurements. Audio does not drive the world yet (that is Phase 4).
+
+| # | Milestone | Content |
+|---|---|---|
+| 3.1 | Analysis core | `FFTProcessor` (vDSP), `AudioAnalyzer` (6 bands, RMS, peak, centroid, flux, onset strength, energy variation, dynamic range), `AudioSmoothing` (exponential smoothing, attack/release envelopes, response curves, transient detection). Source-independent; tested with synthetic signals only. |
+| 3.2 | Capture | An `AudioSource` boundary, the system-audio capture implementation, permission handling (first request, denial, recovery), analysis off the main thread, and a thread-safe feature snapshot for readers. |
+| 3.3 | Debug tools | `AudioDebugView` (SwiftUI window from the menu bar: live band meters and feature traces), audio status in the menu, feature logging. |
+| 3.4 | Verification | Real-time checks with permitted test sources (generated test tones and audio the owner has rights to), latency and CPU measurement, long runs, permission denial and recovery tests. |
+
+**Permitted inputs and uses.** Capture is for local, real-time analysis only:
+- audio buffers are reduced to numeric features in memory and then discarded;
+- nothing is recorded, stored, exported or transmitted;
+- there is no feature that combines captured audio with the visuals into a file;
+- the capture layer will support choosing or excluding source applications.
+
+**Decisions before 3.2:** (1) was decided on 2026-12-11: Core Audio process tap (TD-019). (2) is still open.
+1. **Capture API.** The spec names ScreenCaptureKit (macOS 13+ audio). The alternative is a Core Audio process tap (`AudioHardwareCreateProcessTap`, macOS 14.2+): audio-only, under the narrower "system audio recording" permission instead of Screen Recording. See TD-018 once decided.
+2. **Code signing.** The Mac has no code-signing identity (`security find-identity` shows 0). With ad-hoc signing the capture permission resets on every build (TD-007). The options are an Apple Development certificate (free Apple ID, added in Xcode) or re-granting after each build.
+
+## 2026-12-11: Milestone 3.1, audio analysis core (TD-018)
+
+### What was done
+- New `AURALIS/Audio/` module (source-independent; no capture yet):
+  - `FFTProcessor`: Hann-windowed vDSP real FFT with a calibrated one-sided power spectrum.
+  - `AudioAnalyzer`: accepts interleaved, planar or mono chunks of any size and down-mixes them; 4096-sample window, 1024-sample hop. Per frame it produces:
+    - six band levels (dBFS and 0…1);
+    - RMS and loudness, and peak;
+    - spectral centroid and brightness, spectral flux and onset strength;
+    - energy variation and dynamic range.
+    Non-finite samples are zeroed; buffers are preallocated; the spectral loops are vectorised.
+  - `AudioSmoothing`: `ExponentialSmoother`, `EnvelopeFollower`, `ResponseCurve`, `TransientDetector`, and a default per-feature smoothing set.
+  - `AudioFeatures` and `FrequencyBands`: the feature frame.
+- Development-log plan for Phase 3, including the permitted-use rules and the two open decisions (above).
+
+### Problems found and fixed
+1. **A 40 Hz test tone leaked into the bass band** at −10 dB relative to its own band. This is the window's resolution, not a bug: 40 Hz is 1.7 bins from the 60 Hz edge. The test now uses a bin-centred 35.16 Hz tone, and the limit is documented (TD-018).
+2. **A false onset at 0.04 s** at the start of a stream: one frame of flux history made noise look like an onset. Onsets are now reported only after 12 frames (0.25 s).
+3. **The Debug build was slow** (7 s for 60 s of audio) because of per-sample closure calls. Mono ingestion now copies runs up to the hop boundary, and the centroid, flux and magnitude loops use vDSP. Debug: 4.2 s per minute of audio; Release: 0.58 s per 10 minutes.
+4. **Two test runs hung for hours** after the Mac slept; the test host never exited. I stopped the runs I had started. Later runs exited normally.
+
+### Tests: 79 of 79 pass (24 new)
+- **FFT:**
+  - the peak lands at the sine's frequency;
+  - power is calibrated to the mean square at three amplitudes;
+  - silence is zero;
+  - bad sizes are rejected.
+- **Analyzer:**
+  - one frame per hop for any chunk size, and identical results for any chunking;
+  - silence;
+  - RMS, peak and loudness of a sine;
+  - each band hears its own range, with the others more than 20 dB below;
+  - the centroid follows pitch, and noise is the brightest;
+  - a steady tone has no flux, while a new tone gives flux and an onset;
+  - clicks give onsets and the gaps between them don't;
+  - energy variation and dynamic range separate steady from pulsing sound;
+  - the stereo down-mix matches mono;
+  - non-finite samples are ignored;
+  - the cost bound holds.
+- **Smoothing:**
+  - the 63% time constant;
+  - update-rate independence;
+  - attack versus release;
+  - the response curve maps, clamps, shapes, is monotonic and handles NaN;
+  - transients respect the refractory time and decay;
+  - rapid onsets cannot pin the pulse;
+  - smoothed features are at least 2× calmer than raw;
+  - silence holds the brightness.
+
+### Measurements
+- Release: 20.8 µs per frame; 10 minutes of stereo audio in 10 ms chunks analysed in 0.58 s (1 028× real time, about 0.1% of one core).
+
+### Not done yet
+- No audio source is connected; nothing is shown in the app. That is 3.2 and 3.3.
+
+## 2026-12-11: Milestone 3.2, system audio capture (TD-019)
+
+### What was done
+- **Decision:** a Core Audio process tap instead of ScreenCaptureKit (owner's choice, TD-019).
+- **New files** in `AURALIS/Audio/`:
+  - `AudioSource`: the boundary between capture and analysis, with typed errors.
+  - `SystemAudioTap`: a global stereo tap excluding AURALIS, wrapped in a private aggregate device, with an IO block and format validation.
+  - `CoreAudioProperties`: typed property reads, the process list, and a playback check limited to user apps.
+  - `AudioBufferReader`: feeds interleaved or planar buffer lists to the analyzer and detects digital silence.
+  - `AudioCaptureController`: control and IO queues, the snapshot under a `Mutex`, denial heuristics, an onset counter, and restart on output-device change.
+- **App changes:**
+  - `AppState`: audio on/off (persisted, off by default), a 4 Hz snapshot poll and a 2 s feature log.
+  - Menu: an **Audio Analysis** toggle, a status line, and **Open Privacy Settings…** when access may be denied.
+- **Info.plist:** `Config/AURALIS-Info.plist` carries `NSAudioCaptureUsageDescription`.
+
+### Problems found and fixed
+1. **The usage description was missing from the built app.** Xcode's generated plist drops the key. Moved it to a merged partial plist.
+2. **Deadlock risk:** the IO block was dispatched synchronously onto the same queue that later calls `AudioDeviceStop`. Delivery now has its own queue.
+3. **False "permission denied" hint** with access granted: `com.apple.CoreSpeech` always reports running output. The hint now counts only regular apps and their helpers, and is disabled once any signal has arrived.
+4. **The first hit after silence was never an onset** (analyzer bug, found live): a silent frame cleared the previous spectrum, so the next frame's flux was 0. Silence is now a zero spectrum.
+5. **Dense hits raised their own onset threshold** (12 of 19 clicks at 4 per second). Switched to a median-based threshold (TD-018).
+6. **The `CoreAudioProperties.value` generic** produced a raw-pointer warning. It now uses `withUnsafeMutableBytes` and requires `BitwiseCopyable`.
+
+### Tests: 90 of 90 pass (11 new)
+- **Controller, with a synthetic fake source:**
+  - analyses off the main thread with correct level and band;
+  - zeros while apps play give "likely denied", but zeros in a quiet system don't;
+  - a signal proves access, so later silence isn't denial;
+  - start failures are reported;
+  - stop and restart release the source;
+  - clicks are counted as onsets (4 per second ±10%);
+  - only user apps and their helpers count as playing;
+  - format validation;
+  - four-character-code formatting.
+- **Analyzer:** sound after digital silence is an onset.
+
+### Live check (generated test signal via `afplay -v 0.15`)
+- Tones at 100 Hz, 1 kHz and 6 kHz of amplitude 0.075 read peak 0.07–0.08 and −25.4 to −25.7 dBFS (expected −25.5).
+- Each tone sits in its own band (bass, mid, high) at 0.77 with the other bands at 0; centroid 109, 1 088 and 6 531 Hz.
+- The tap starts in 0.06 s once permission is given. Playback is not affected.
+- Onsets live: each tone change counted once, and the 0.5 s click train counted 7–8 for 8 clicks. 16 s of silence beforehand gave no false denial hint.
+
+### CPU
+- **Debug app:** capture on adds about 16% of a core (about 7% with audio off, about 23% on).
+- **Cause:** a profile put the time in unoptimized Swift loops on the IO queue.
+- **The same IO path measured offline** (buffer list → reader → analyzer → smoothing, 512-frame stereo chunks):
+  - unoptimized: 11.8% of a core, reduced to 7.0% by vectorizing the down-mix, ring copy, peak and silence check;
+  - optimized (Release): about 0.2%.
+- A live Release measurement waits for 3.4: every new build needs the permission granted again.
+- The running app is the build from before the vectorizing change. That change is covered by the down-mix, chunking and non-finite-input tests, not re-checked live.
+

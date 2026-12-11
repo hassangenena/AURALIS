@@ -1,0 +1,215 @@
+import CoreAudio
+import Foundation
+import OSLog
+import Synchronization
+
+/// Runs audio capture and analysis off the main thread and publishes the
+/// latest features (milestone 3.2, TD-019).
+///
+/// Threading:
+/// - `controlQueue` (serial) starts, stops and restarts the source.
+/// - `ioQueue` (serial, user-interactive) receives audio; the analyzer and
+///   smoothing are touched only there. The two must differ: Core Audio
+///   dispatches IO blocks synchronously, and `AudioDeviceStop` waits for the
+///   current IO cycle, so stopping from the delivery queue would deadlock.
+/// - Readers on any thread call `snapshot()`, which copies the latest state
+///   under a `Mutex`, so the render loop never waits on audio work.
+final class AudioCaptureController: @unchecked Sendable {
+    /// What the capture is doing, as far as can be observed.
+    enum State: Equatable, Sendable {
+        case stopped
+        case running
+        /// Running, but only digital silence has arrived since start while
+        /// a user app is playing audio: probably a denied System Audio
+        /// Recording permission (Core Audio offers no API to ask). Never
+        /// reported once any signal has arrived, since that proves access.
+        case likelyDenied
+        case failed(String)
+    }
+
+    /// The latest analysis, copied out for readers.
+    struct Snapshot: Sendable {
+        var state: State = .stopped
+        var raw: AudioFeatures = .silent
+        var smoothed: AudioFeatures = .silent
+        var sampleRate: Double = 0
+        var channelCount: Int = 0
+        /// Frames analysed since start (the debug view uses it to show
+        /// that analysis is alive even in silence).
+        var framesAnalysed: Int = 0
+        /// Seconds since a non-zero sample arrived; nil before any did.
+        var secondsSinceSignal: Double?
+        /// Onsets detected since start (raw onset strength crossing 0.5).
+        var onsetCount: Int = 0
+    }
+
+    /// After this long of pure zeros while another process plays audio,
+    /// the state becomes `.likelyDenied`.
+    static let denialSuspicionSeconds: Double = 3
+
+    private let makeSource: () -> AudioSource
+    private let isOtherAudioPlaying: () -> Bool
+    private let controlQueue = DispatchQueue(label: "local.auralis.audio.control", qos: .userInitiated)
+    private let ioQueue = DispatchQueue(label: "local.auralis.audio.io", qos: .userInteractive)
+    private let shared = Mutex(Snapshot())
+    private let logger = Logger(subsystem: "local.auralis.AURALIS", category: "Audio")
+
+    // controlQueue-confined.
+    private var source: AudioSource?
+    private var deviceListener: AudioObjectPropertyListenerBlock?
+    // ioQueue-confined.
+    private var analyzer: AudioAnalyzer?
+    private var smoothing = AudioSmoothing()
+    private var streamTime: Double = 0
+    private var lastSignalTime: Double?
+    private var lastPlaybackCheck: Double = -.infinity
+    private var otherAudioPlaying = false
+    private var previousOnsetStrength: Float = 0
+
+    init(makeSource: @escaping () -> AudioSource = { SystemAudioTap() },
+         isOtherAudioPlaying: @escaping () -> Bool = CoreAudioProperties.isOtherProcessPlayingAudio) {
+        self.makeSource = makeSource
+        self.isOtherAudioPlaying = isOtherAudioPlaying
+        controlQueue.setSpecific(key: Self.queueKey, value: ())
+    }
+
+    deinit {
+        // Never sync onto our own queue (a deadlock); the last reference is
+        // normally dropped on the main thread.
+        if DispatchQueue.getSpecific(key: Self.queueKey) == nil {
+            controlQueue.sync { stopOnQueue() }
+        } else {
+            stopOnQueue()
+        }
+    }
+
+    private static let queueKey = DispatchSpecificKey<Void>()
+
+    func snapshot() -> Snapshot { shared.withLock { $0 } }
+
+    /// Starts capture. Returns at once; failures show in `snapshot().state`.
+    func start() {
+        controlQueue.async { self.startOnQueue() }
+    }
+
+    func stop() {
+        controlQueue.async { self.stopOnQueue() }
+    }
+
+    /// Stops and waits until the tap is destroyed (for app termination).
+    func stopAndWait() {
+        controlQueue.sync { stopOnQueue() }
+    }
+
+    // MARK: - Queue-confined
+
+    private func startOnQueue() {
+        stopOnQueue()
+        let source = makeSource()
+        do {
+            try source.start(on: ioQueue) { [weak self] buffers, format in
+                self?.receive(buffers, format: format)
+            }
+            self.source = source
+            watchDefaultOutputDevice()
+            shared.withLock { $0 = Snapshot(state: .running) }
+        } catch {
+            logger.error("Audio capture failed to start: \(String(describing: error), privacy: .public)")
+            shared.withLock { $0 = Snapshot(state: .failed(String(describing: error))) }
+        }
+    }
+
+    private func stopOnQueue() {
+        unwatchDefaultOutputDevice()
+        source?.stop()
+        source = nil
+        // Waits out any delivery still in flight, then resets analysis.
+        ioQueue.sync {
+            analyzer = nil
+            smoothing = AudioSmoothing()
+            streamTime = 0
+            lastSignalTime = nil
+            lastPlaybackCheck = -.infinity
+            otherAudioPlaying = false
+            previousOnsetStrength = 0
+            shared.withLock { $0 = Snapshot(state: .stopped) }
+        }
+    }
+
+    private func receive(_ buffers: UnsafePointer<AudioBufferList>, format: AudioStreamBasicDescription) {
+        if analyzer == nil || analyzer?.sampleRate != format.mSampleRate {
+            do {
+                analyzer = try AudioAnalyzer(sampleRate: format.mSampleRate)
+                smoothing = AudioSmoothing()
+            } catch {
+                logger.error("Analyzer setup failed: \(String(describing: error), privacy: .public)")
+                shared.withLock { $0.state = .failed(String(describing: error)) }
+                return
+            }
+        }
+        guard let analyzer else { return }
+        var latestRaw: AudioFeatures?
+        var latestSmoothed: AudioFeatures?
+        var frames = 0
+        var onsets = 0
+        let hasSignal = AudioBufferReader.feed(buffers, format: format, into: analyzer) { features in
+            latestRaw = features
+            if features.onsetStrength >= 0.5, previousOnsetStrength < 0.5 { onsets += 1 }
+            previousOnsetStrength = features.onsetStrength
+            latestSmoothed = smoothing.update(features, dt: analyzer.frameInterval)
+            frames += 1
+        }
+        let chunkFrames = Double(buffers.pointee.mBuffers.mDataByteSize) / Double(max(format.mBytesPerFrame, 1))
+        streamTime += chunkFrames / format.mSampleRate
+        if hasSignal { lastSignalTime = streamTime }
+
+        // Checking other processes costs a few property reads: once a second.
+        if !hasSignal, lastSignalTime == nil, streamTime - lastPlaybackCheck >= 1 {
+            lastPlaybackCheck = streamTime
+            otherAudioPlaying = isOtherAudioPlaying()
+        }
+        let silentFor = streamTime - (lastSignalTime ?? 0)
+        let state: State = (lastSignalTime == nil && otherAudioPlaying && silentFor >= Self.denialSuspicionSeconds)
+            ? .likelyDenied : .running
+
+        shared.withLock { snapshot in
+            if case .failed = snapshot.state { return }
+            snapshot.state = state
+            if let latestRaw { snapshot.raw = latestRaw }
+            if let latestSmoothed { snapshot.smoothed = latestSmoothed }
+            snapshot.sampleRate = format.mSampleRate
+            snapshot.channelCount = Int(format.mChannelsPerFrame)
+            snapshot.framesAnalysed += frames
+            snapshot.onsetCount += onsets
+            snapshot.secondsSinceSignal = lastSignalTime.map { streamTime - $0 }
+        }
+    }
+
+    /// The tap's aggregate device is clocked by the output device chosen at
+    /// start; when the user switches output (headphones, AirPlay) capture is
+    /// rebuilt on the new device.
+    private func watchDefaultOutputDevice() {
+        var address = CoreAudioProperties.address(kAudioHardwarePropertyDefaultOutputDevice)
+        let listener: AudioObjectPropertyListenerBlock = { [weak self] _, _ in
+            guard let self, self.source != nil else { return }
+            self.logger.info("Default output device changed; restarting audio capture")
+            self.startOnQueue()
+        }
+        let status = AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, controlQueue, listener)
+        if status == noErr {
+            deviceListener = listener
+        } else {
+            logger.error("Could not watch the output device: \(AudioSourceError.fourCharacterCode(status), privacy: .public)")
+        }
+    }
+
+    private func unwatchDefaultOutputDevice() {
+        guard let listener = deviceListener else { return }
+        var address = CoreAudioProperties.address(kAudioHardwarePropertyDefaultOutputDevice)
+        let status = AudioObjectRemovePropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, controlQueue, listener)
+        if status != noErr {
+            logger.error("Could not stop watching the output device: \(AudioSourceError.fourCharacterCode(status), privacy: .public)")
+        }
+        deviceListener = nil
+    }
+}

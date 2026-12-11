@@ -45,7 +45,11 @@ The organism's distance function lives in `Shaders/Organism.h`, so the ray-march
 ## Where future phases plug in
 
 - **Phase 2:** more fields in `EnvironmentState` for geometry, particles, lighting and atmosphere; more passes in `FrameRenderer`.
-- **Phase 3:** an `Audio/` module (capture with ScreenCaptureKit, FFT with vDSP, feature extraction) running off the main thread and publishing `AudioFeatures`.
+- **Phase 3:** an `Audio/` module running off the main thread and publishing `AudioFeatures`.
+  - 3.1, done: `FFTProcessor` (windowed vDSP FFT, calibrated power spectrum) → `AudioAnalyzer` (any chunk size, mono down-mix, 4096-sample window, 1024-sample hop → one `AudioFeatures` frame every ~21 ms at 48 kHz) → `AudioSmoothing` (envelopes, smoothers, transient pulses).
+  - All three are source-independent and single-threaded (owned by the capture queue).
+  - 3.2, done: `AudioSource` (protocol) ← `SystemAudioTap` (Core Audio process tap + private aggregate device, TD-019). `AudioCaptureController` owns a control queue (start/stop/device changes) and an IO queue (delivery → `AudioBufferReader` → analyzer → smoothing), and publishes a `Snapshot` under a `Mutex`.
+  - `AppState` owns the controller, persists the on/off choice, and polls the snapshot at 4 Hz for the menu and a 2 s log line.
 - **Phase 4:** a `BehaviorEngine` between `AudioFeatures` and `EnvironmentState`.
 - **Phase 5:** `DesktopManager` manages one window per display, all sharing one `WorldSimulation` and `RenderContext`.
 
