@@ -906,3 +906,19 @@ View framing starts on its layout and eases with a 4 s constant; views share wor
 
 - At the owner's request the kick's camera push, swell and bulge routes were removed; the kick still flashes light and glow. Tests now check there is no push on any view and that the flash still scales with reactivity. 168 of 168 tests pass. Installed to /Applications and launched; owner: "it works now".
 
+## 2026-12-12 — Milestone 5.3 complete: lifecycle and performance mode
+
+### Done
+- `PowerMonitor`, `PowerState`, `PerformanceMode` (AppSettings, Settings and the menu); Low preset while saving power.
+- System sleep and wake in `DesktopManager` (render pause, window reconcile) and `AppState` (audio stop before sleep, restart after wake); occlusion re-read on Space changes.
+
+### Tests: 168 of 168 pass (5 new in LifecycleTests: Automatic/Always/Off decisions, critical heat override, reason priority, settings round trip, power source read).
+
+### Live check
+- On battery with Low Power Mode: started in power saving, 864×540 px, GPU 7 ms per frame, 30 FPS (17 ms at High).
+- The owner checked Spaces, Mission Control, full-screen apps, sleep and wake (with music) and plugging/unplugging power: "all worked". The system log shows a sleep and wake at 17:30 with AURALIS running and no AURALIS errors after it.
+
+### Known issues
+- AURALIS's detailed info-level log lines expire within hours, so lifecycle events can't be reviewed later from the log; only errors persist.
+- Right after the first launch from /Applications, audio capture failed three times (15:40–15:46, "start aggregate device failed") before working; most likely while the new copy's System Audio Recording permission was pending. Not seen since.
+

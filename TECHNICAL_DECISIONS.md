@@ -266,3 +266,16 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 
 **Update (2026-12-12):** the owner then asked to remove the zoom entirely. The kick's camera-push, swell and bulge routes are gone; kicks only flash light and glow. The kick-only detection stays (it still decides which hits flash and what the kick pattern learns). The `.cameraPunch` target and `CameraPunch` plumbing remain, with no route, so the output is always 0.
 
+## TD-025 Lifecycle: power-saving by quality preset, explicit sleep handling
+
+**Decision (2026-12-12, milestone 5.3):** saving power means rendering with the Low preset (not a lower frame rate or a pause), chosen by a performance mode (Automatic / Always On / Off); system sleep stops rendering and audio capture explicitly and restarts them after wake.
+
+**Alternatives compared (power):**
+- **Lower frame rate (e.g. 20 FPS):** saves GPU time but makes motion visibly choppier, and the display link already runs at 30.
+- **Pause on battery:** saves the most, but the app then does nothing on a laptop for much of the day.
+- **Low preset (chosen):** reuses the tested quality path (render scale, ray steps, particles); measured 17 → 7 ms GPU per frame at 30 FPS. The user's preset stays stored and returns when power is back.
+
+**Triggers.** Battery from IOKit's providing power source, polled every 5 s (avoids a C run-loop callback for a change where seconds don't matter); Low Power Mode and thermal state from `ProcessInfo` notifications. Priority for the reason shown: heat, then Low Power Mode, then battery. A critically hot Mac saves power even with the mode Off.
+
+**Sleep.** The display link stops by itself when the displays sleep, but audio devices are rebuilt across system sleep, so capture is stopped before sleep and started 2 s after wake; windows are reconciled after wake because displays may have been connected or removed meanwhile. Spaces need no special handling beyond re-reading occlusion: the windows already join all Spaces and stay put in Mission Control.
+
