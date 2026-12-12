@@ -877,3 +877,20 @@ Presets (ordering, Medium = standard), settings round trip and tolerant loading,
 - **Live:** on a second song (165 BPM) 104 snares predicted vs ~50 detected (mostly before lock and during one brief loss of lock at a section change); kicks were rare in that passage. The owner: "On time now".
 - **Known:** the first 10–15 s of a song, swung or triplet drums, and hits outside the pattern are still detected (~0.1 s late). The snare detector (mid + high-mid bands) also catches other mid-range onsets, which the pattern then learns.
 
+## 2026-12-12 — Milestone 5.2: multiple displays (in progress) and a kick-only subtle zoom
+
+### Done
+- **Multiple displays:** `DesktopManager` rewritten for one window per enabled display, reconciled on display changes; per-display pause while covered; `MetalRenderer` per-view `ViewComposition` (framing eased per view), `WorldSimulation.state(for:)` / `camera(framing:aspect:)`; `EnvironmentState.cameraPunch` kept so each view's camera gets the push; `FrameRenderer` caches targets per size; `Displays`/`DisplayInfo` (CG display UUID); `AppSettings.disabledDisplays`; Settings → Displays and a **Displays** menu. FPS counted on the first view; the performance log line notes GPU time per display frame and the view count.
+- **Kick-only, very subtle zoom (owner feedback):** kicks must show a dominant low-band rise and a sub-bass rise (snares and toms no longer trigger the zoom or teach the kick pattern); push, swell and bulge at 10% of 5.1, eased.
+
+### Tests: 163 of 163 pass (7 new)
+View framing starts on its layout and eases with a 4 s constant; views share world time, structures and lighting but get their own composition and camera, and a view composed like the main one gets the main camera; the push reaches every view; targets of two sizes are both kept; views are tracked and forgotten and still receive quality changes; disabled displays persist and default to none. Snares and a 180 Hz tom over a bed are not kicks; offset kicks still are.
+
+### Live check
+- Built-in display only: one window at the desktop level, 1440×900 pt, display identified by UUID, 30 FPS (High quality: 17 ms GPU). **Not yet checked with a second display.**
+- Kick zoom: at 30% the owner asked for 10%; at 10%: "it feels right now".
+
+### Known issues
+- Multiple displays unverified on hardware (window placement, framing per screen, hot-plug, GPU cost with two displays).
+- A kick on the same instant as a snare does not zoom.
+

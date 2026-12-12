@@ -39,6 +39,13 @@ struct MenuBarContent: View {
         Picker("Motion Intensity", selection: level(\.movementSpeed)) {
             ForEach(Self.levels, id: \.self) { Text(Self.levelTitle($0)).tag($0) }
         }
+        // Display selection (5.2): one checkable item per connected display.
+        Menu("Displays") {
+            ForEach(appState.displays) { display in
+                Toggle(Self.displayTitle(display), isOn: Binding(get: { appState.isDisplayEnabled(display.id) },
+                                                                set: { appState.setDisplay(display.id, enabled: $0) }))
+            }
+        }
 
         Divider()
 
@@ -109,5 +116,9 @@ struct MenuBarContent: View {
         let p = appState.performance
         return String(format: "%.0f FPS · GPU %.1f ms · %d×%d px",
                       p.framesPerSecond, p.gpuMilliseconds, p.renderWidth, p.renderHeight)
+    }
+
+    static func displayTitle(_ display: DisplayInfo) -> String {
+        display.isMain ? "\(display.name) (main)" : display.name
     }
 }

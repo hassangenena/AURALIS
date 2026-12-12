@@ -105,7 +105,7 @@ final class WorldSimulation {
     }
 
     /// How quickly the framing follows a new layout (seconds).
-    static let framingTimeConstant: Double = 4
+    nonisolated static let framingTimeConstant: Double = 4
 
     /// Sets the screen layout to compose for (calm zones, subject placement).
     /// The camera framing eases toward it over a few seconds. Before the
@@ -116,6 +116,26 @@ final class WorldSimulation {
             state.framing = layout.subjectPosition
             state.camera = cameraRig.camera(at: state.cameraTime, framing: state.framing, aspect: layout.aspect)
         }
+    }
+
+    /// The camera at the current moment for another view of the same world
+    /// (5.2: one per display). Same drift, float and push as the main
+    /// camera, framed for that display's layout.
+    func camera(framing: SIMD2<Float>, aspect: Float) -> CameraState {
+        var camera = cameraRig.camera(at: state.cameraTime, framing: framing, aspect: aspect)
+        camera.position += CameraFloat.offset(amplitude: state.cameraFloat, time: state.cameraTime)
+        camera.position += CameraPunch.offset(amount: state.cameraPunch, camera: camera)
+        return camera
+    }
+
+    /// The current moment as seen on one display (5.2): its composition,
+    /// its eased framing and its camera; everything else is shared.
+    func state(for view: ViewComposition) -> EnvironmentState {
+        var viewState = state
+        viewState.composition = view.layout
+        viewState.framing = view.framing
+        viewState.camera = camera(framing: view.framing, aspect: view.layout.aspect)
+        return viewState
     }
 
     /// Forgets the previous timestamp so the next `advance` call starts a new

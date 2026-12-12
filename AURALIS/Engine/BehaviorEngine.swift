@@ -44,7 +44,8 @@ struct BehaviorOutput: Equatable, Sendable {
         state.colorTemperature = base.colorTemperature + self[.colorTemperature]
         state.cameraFloat = base.cameraFloat + self[.cameraFloat]
         state.camera.position += CameraFloat.offset(amplitude: state.cameraFloat, time: state.cameraTime)
-        state.camera.position += CameraPunch.offset(amount: self[.cameraPunch], camera: state.camera)
+        state.cameraPunch = self[.cameraPunch]
+        state.camera.position += CameraPunch.offset(amount: state.cameraPunch, camera: state.camera)
         if state.structureScale != 1 {
             for index in state.structures.indices { state.structures[index].scale *= state.structureScale }
         }

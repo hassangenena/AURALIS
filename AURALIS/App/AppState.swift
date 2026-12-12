@@ -39,6 +39,9 @@ final class AppState {
     private(set) var audio = AudioCaptureController.Snapshot()
     /// User settings (5.1): quality preset and visual controls. Persisted.
     private(set) var settings = AppSettings.load(logger: Logger(subsystem: "local.auralis.AURALIS", category: "App"))
+    /// Connected displays (5.2), the main one first; refreshed when the
+    /// display arrangement changes.
+    private(set) var displays: [DisplayInfo] = []
 
     @ObservationIgnored private var desktopManager: DesktopManager?
     @ObservationIgnored private var simulation: WorldSimulation?
@@ -78,8 +81,10 @@ final class AppState {
                                              quality: settings.quality.quality)
             self.simulation = simulation
             self.renderer = renderer
-            let manager = DesktopManager(renderer: renderer)
+            let manager = DesktopManager(renderer: renderer, disabledDisplays: settings.disabledDisplays)
             manager.onRenderingActiveChanged = { [weak self] _ in self?.refreshStatus() }
+            manager.onDisplaysChanged = { [weak self] in self?.displays = Displays.current() }
+            displays = Displays.current()
             desktopManager = manager
             performanceMonitor = monitor
             setEnvironmentEnabled(true)
@@ -130,11 +135,23 @@ final class AppState {
             }
         }
         if next.visual != settings.visual { simulation?.setVisualSettings(next.visual) }
+        if next.disabledDisplays != settings.disabledDisplays {
+            desktopManager?.setDisabledDisplays(next.disabledDisplays)
+        }
         settings = next
         settings.save(logger: logger)
     }
 
     func resetSettings() { updateSettings { $0 = .standard } }
+
+    /// Whether the environment shows on a display (5.2).
+    func isDisplayEnabled(_ id: String) -> Bool { !settings.disabledDisplays.contains(id) }
+
+    func setDisplay(_ id: String, enabled: Bool) {
+        updateSettings { settings in
+            if enabled { settings.disabledDisplays.remove(id) } else { settings.disabledDisplays.insert(id) }
+        }
+    }
 
     /// Turns system-audio analysis on or off. The first time it is turned
     /// on, macOS asks for the System Audio Recording permission.
@@ -211,7 +228,7 @@ final class AppState {
                 //   log show --predicate 'subsystem == "local.auralis.AURALIS" AND category == "Performance"'
                 self.statsTicks += 1
                 if self.statsTicks % 10 == 0, self.status == .running {
-                    self.performanceLogger.info("\(String(format: "%.1f FPS, frame %.1f ms, GPU %.2f ms, %d×%d px", snapshot.framesPerSecond, snapshot.frameIntervalMilliseconds, snapshot.gpuMilliseconds, snapshot.renderWidth, snapshot.renderHeight), privacy: .public)")
+                    self.performanceLogger.info("\(String(format: "%.1f FPS, frame %.1f ms, GPU %.2f ms, %d×%d px", snapshot.framesPerSecond, snapshot.frameIntervalMilliseconds, snapshot.gpuMilliseconds, snapshot.renderWidth, snapshot.renderHeight), privacy: .public) (GPU per display frame; \(self.renderer?.viewCount ?? 0) display view(s))")
                 }
             }
         }

@@ -103,7 +103,8 @@ struct ReactivityTests {
         let baselineExposure = trace[0].exposure
         #expect(trace[0].punch < 0.02)
         // The hit shows on the very frame it arrives.
-        #expect(trace[1].punch > 0.5, "punch \(trace[1].punch)")
+        // Very subtle since the 5.2 feedback: at most 10% of the push, eased in.
+        #expect(trace[1].punch > 0.03 && trace[1].punch <= 0.1, "punch \(trace[1].punch)")
         #expect(trace[1].exposure > baselineExposure + 0.08, "\(trace.prefix(16).map { $0.exposure })")
         // Gone within half a second.
         #expect(trace[15].punch < 0.05, "\(trace.prefix(16).map { $0.punch })")

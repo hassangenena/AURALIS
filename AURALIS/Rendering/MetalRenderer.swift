@@ -2,8 +2,10 @@ import MetalKit
 import QuartzCore
 import OSLog
 
-/// Drives one on-screen view: steps the shared world simulation and encodes
-/// the frame. Owns no window or desktop logic.
+/// Drives the on-screen views (one per display since 5.2): steps the shared
+/// world simulation and encodes each view's frame. Owns no window or
+/// desktop logic. Every view shows the same moment of the same world; each
+/// has its own composition (framing, calm zones, aspect) when one is set.
 @MainActor
 final class MetalRenderer: NSObject, MTKViewDelegate {
     let context: RenderContext
@@ -14,6 +16,12 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     /// Views made by this renderer, so a quality change reaches them.
     private var views: [WeakView] = []
     private struct WeakView { weak var view: AuralisMetalView? }
+    /// Per-view composition (5.2), keyed by the view's identity.
+    private var compositions: [ObjectIdentifier: ViewComposition] = [:]
+    /// The view whose frames feed the FPS figure (the first one shown), so
+    /// several displays do not add up to a higher frame rate. GPU time is
+    /// recorded for every view (per display frame).
+    private weak var metricsView: AuralisMetalView?
 
     private static let logger = Logger(subsystem: "local.auralis.AURALIS", category: "Rendering")
 
@@ -38,8 +46,32 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         view.delegate = self
         views.removeAll { $0.view == nil }
         views.append(WeakView(view: view))
+        if metricsView == nil { metricsView = view }
         return view
     }
+
+    /// Sets the layout `view` composes for (5.2). The view's framing eases
+    /// toward it; a view seen for the first time starts framed on it.
+    func setComposition(_ layout: CompositionLayout, for view: AuralisMetalView) {
+        let key = ObjectIdentifier(view)
+        if var existing = compositions[key] {
+            existing.setLayout(layout)
+            compositions[key] = existing
+        } else {
+            compositions[key] = ViewComposition(layout: layout)
+        }
+        simulation.setComposition(layout)   // single-view fallback and tests
+    }
+
+    /// Forgets a view that is going away.
+    func removeView(_ view: AuralisMetalView) {
+        compositions[ObjectIdentifier(view)] = nil
+        views.removeAll { $0.view == nil || $0.view === view }
+        if metricsView === view { metricsView = views.compactMap(\.view).first }
+    }
+
+    /// Number of live views (diagnostics).
+    var viewCount: Int { views.compactMap(\.view).count }
 
     /// Switches quality live (5.1). Builds new GPU resources first, so a
     /// failure leaves the current quality running. Particles respawn.
@@ -64,7 +96,15 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
 
     func draw(in view: MTKView) {
         let now = CACurrentMediaTime()
-        let state = simulation.advance(to: now)
+        // Each display's link calls this; the shared simulation advances by
+        // whatever time passed since any view last drew.
+        var state = simulation.advance(to: now)
+        let key = ObjectIdentifier(view)
+        if var composition = compositions[key] {
+            composition.advance(toWorldTime: state.worldTime)
+            compositions[key] = composition
+            state = simulation.state(for: composition)
+        }
 
         guard let drawable = view.currentDrawable,
               let commandBuffer = context.commandQueue.makeCommandBuffer() else {
@@ -92,7 +132,9 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         commandBuffer.present(drawable)
         commandBuffer.commit()
 
-        performance.recordFrame(at: now, renderWidth: Int(size.width), renderHeight: Int(size.height))
+        if view === metricsView || metricsView == nil {
+            performance.recordFrame(at: now, renderWidth: Int(size.width), renderHeight: Int(size.height))
+        }
     }
 }
 

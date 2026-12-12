@@ -245,3 +245,22 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 
 **Skin, revised.** The first skin effects (sine ripples travelling up the body, sine bands around it) looked cheap to the owner: geometric patterns laid on the body. They were replaced by effects made of the body's own noise: a finer third octave of the detail noise (shiver, on hi-hats, settling over ~0.25 s) and ridged noise creases (wrinkles, on harmony). The owner found it better.
 
+## TD-023 Multiple displays: one window per display, one shared world, per-display composition
+
+**Decision (2026-12-12, milestone 5.2):** each enabled display gets its own desktop window and Metal view; all views share one simulation, one renderer and one GPU resource set; each view renders the shared moment with its own composition (aspect, calm zones, framing) and camera.
+
+**Alternatives compared:**
+- **One window spanning all displays:** a single view, but displays differ in scale factor, refresh rate and arrangement (gaps, offsets), a window cannot reliably span them at the desktop level, and the organism would be cut by the bezel.
+- **Independent worlds per display:** simple, but different organisms on each screen, double simulation and audio work, and no sense of one environment.
+- **Shared world, per-display view (chosen):** the same moment everywhere (spec: "all screens show the same moment of the same world"), each screen framed for its own layout. GPU cost grows with each display.
+
+**Shared simulation, several display links.** Each view's display link calls `draw`; the simulation advances by the wall time since any view last drew, so total world time is right whatever the refresh rates. Each view's framing eases by its own elapsed world time. Particles are simulated in each draw with that partial step and drawn by every view.
+
+**Display identity.** Displays are remembered by their Core Graphics UUID (stable across reconnects), stored as a set of disabled displays, so a newly connected display shows the environment by default.
+
+**Not yet verified on a second display.** The window placement, per-display framing and hot-plugging need real hardware; only the built-in display was checked live.
+
+## TD-024 Kick-only, very subtle zoom
+
+**Decision (2026-12-12, 5.2 feedback):** the kick's camera push, swell and bulge are 10% of the 5.1 amounts (eased in over a frame, out over ~0.15 s), and a hit counts as a kick only if, on its frame, the low bands rise more than the mid bands and the sub-bass rises at least half as much as the bass band. The owner wanted the zoom "with the kick only" and "very subtle"; the sub-bass test excludes toms and snare bodies (which reach the 60–250 Hz band but not 20–60 Hz). Out of digital silence any attack leaks into every band, so the test assumes a music bed (as real music has). A kick on the same instant as a snare reads as a snare. The owner tried 30% ("make it 10%") and then found 10% right.
+

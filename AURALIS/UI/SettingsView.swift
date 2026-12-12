@@ -34,6 +34,18 @@ struct SettingsView: View {
                 slider("Camera movement", \.cameraMovement)
             }
 
+            Section("Displays") {
+                ForEach(appState.displays) { display in
+                    Toggle(MenuBarContent.displayTitle(display),
+                           isOn: Binding(get: { appState.isDisplayEnabled(display.id) },
+                                         set: { appState.setDisplay(display.id, enabled: $0) }))
+                }
+                if appState.displays.count > 1 {
+                    Text("Every display shows the same world, framed for its own screen. Each display adds its own rendering cost.")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+
             Section("Visual systems") {
                 Toggle("Particles", isOn: visual(\.particlesEnabled))
                 Toggle("Glow", isOn: visual(\.glowEnabled))

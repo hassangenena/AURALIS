@@ -90,4 +90,32 @@ struct DrumPatternTests {
         #expect(fired > 0 && fired <= 6, "fired \(fired)")
         #expect(pattern.probability[0] < pattern.threshold)
     }
+
+    @Test func snaresAndTomsDoNotCountAsKicks() throws {
+        // Noise-burst snares and a 180 Hz "tom" (both reach the bass band)
+        // over a quiet bed (real music never drops to digital silence between
+        // hits; out of silence any attack leaks into every band): no kicks.
+        // Real kicks in the same signal still count.
+        let bed = TestSignals.add(TestSignals.sine(frequency: 45, amplitude: 0.05, seconds: 6),
+                                  TestSignals.sine(frequency: 1_000, amplitude: 0.02, seconds: 6))
+        var signal = TestSignals.add(TestSignals.clicks(interval: 0.5, seconds: 6, amplitude: 0.6), bed)
+        let tom = (0..<Int(0.15 * Self.rate)).map { i -> Float in
+            let t = Double(i) / Self.rate
+            return 0.5 * Float(sin(2 * .pi * 180 * t) * exp(-t / 0.05)) + 0.3 * Float(sin(2 * .pi * 900 * t) * exp(-t / 0.02))
+        }
+        var start = Int(0.75 * Self.rate)
+        while start + tom.count < signal.count {
+            for (index, sample) in tom.enumerated() { signal[start + index] += sample }
+            start += Int(1.0 * Self.rate)
+        }
+        let frames = try OrganismTests.frames(signal)
+        let kicks = Self.edges(frames, \.kick).filter { $0 > 0.4 }
+        #expect(kicks.count <= 1, "kicks on snares/toms: \(kicks)")
+        // Kicks between the other hits (a kick on the same instant as a
+        // snare reads as a snare: a known limit).
+        let offsetKicks = TestSignals.silence(seconds: 0.125) + ReactivityTests.kicks(interval: 1, seconds: 5.875)
+        let withKicks = try OrganismTests.frames(TestSignals.add(signal, offsetKicks))
+        let real = Self.edges(withKicks, \.kick).filter { $0 > 0.4 }
+        #expect(real.count >= 4, "real kicks \(real)")
+    }
 }

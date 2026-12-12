@@ -36,6 +36,9 @@ struct EnvironmentState: Equatable, Sendable {
     var cameraTime: Double = 0
     /// Amplitude of the music-driven camera float, 0…1 (0 = none).
     var cameraFloat: Float = 0
+    /// Amount of the music-driven camera push toward the subject, 0…1
+    /// (kicks, 5.1). Kept so each display's camera can apply it (5.2).
+    var cameraPunch: Float = 0
     /// Scale applied to every structure (1 = as the generator made them).
     var structureScale: Float = 1
     /// White balance of lights and atmosphere: 0 = the palette as is,

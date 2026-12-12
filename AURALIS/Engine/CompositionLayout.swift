@@ -111,3 +111,32 @@ struct CompositionLayout: Equatable, Sendable {
                                     visibleFrame: CGRect(x: 0, y: 70, width: 1440, height: 806),
                                     iconBandWidth: 226, stageManagerWidth: 0)
 }
+
+/// One display's view of the shared world (5.2): the layout it composes
+/// for and a framing that eases toward the layout's subject position, as
+/// the single-display framing does (`WorldSimulation.framingTimeConstant`).
+struct ViewComposition: Equatable, Sendable {
+    private(set) var layout: CompositionLayout
+    private(set) var framing: SIMD2<Float>
+    private var lastWorldTime: Double?
+
+    /// Starts framed on the layout, so a new display does not open with a pan.
+    init(layout: CompositionLayout) {
+        self.layout = layout
+        framing = layout.subjectPosition
+    }
+
+    mutating func setLayout(_ newLayout: CompositionLayout) { layout = newLayout }
+
+    /// Eases the framing up to world time `time`. Measured from this view's
+    /// own last frame: with several displays the shared simulation also
+    /// advances on the other views' frames.
+    mutating func advance(toWorldTime time: Double) {
+        defer { lastWorldTime = time }
+        guard let last = lastWorldTime else { return }
+        let step = min(max(time - last, 0), 1)
+        guard step > 0 else { return }
+        let blend = Float(1 - exp(-step / WorldSimulation.framingTimeConstant))
+        framing += (layout.subjectPosition - framing) * blend
+    }
+}

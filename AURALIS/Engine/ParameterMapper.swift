@@ -253,16 +253,19 @@ struct MappingConfiguration: Codable, Equatable, Sendable {
         // pushes the camera in; each snare flashes the glow and cools the
         // colour for a moment. Instant attack; the detector's decay is the fall (the short release
         // only smooths 30 fps frames, so hits at 120 BPM stay separate).
+        // The kick's "zoom" (camera push, swell, bulge) is kept very subtle
+        // at the owner's request (5.2 feedback): 10% of the 5.1 amounts,
+        // eased in over a frame and out over ~0.15 s.
         MappingRoute(source: .kick, target: .deformation,
-                     curve: .linear, amount: 0.55, attack: 0, release: 0.06),
+                     curve: .linear, amount: 0.055, attack: 0.03, release: 0.15),
         MappingRoute(source: .kick, target: .expansion,
-                     curve: .linear, amount: 0.05, attack: 0, release: 0.06),
+                     curve: .linear, amount: 0.005, attack: 0.03, release: 0.15),
         MappingRoute(source: .kick, target: .exposure,
                      curve: .linear, amount: 0.22, attack: 0, release: 0.06),
         MappingRoute(source: .kick, target: .bloom,
                      curve: .linear, amount: 0.5, attack: 0, release: 0.06),
         MappingRoute(source: .kick, target: .cameraPunch,
-                     curve: .linear, amount: 1.0, attack: 0, release: 0.06),
+                     curve: .linear, amount: 0.1, attack: 0.03, release: 0.15),
         MappingRoute(source: .snare, target: .bloom,
                      curve: .linear, amount: 0.35, attack: 0, release: 0.06),
         MappingRoute(source: .snare, target: .exposure,

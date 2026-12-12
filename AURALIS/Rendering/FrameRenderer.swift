@@ -15,7 +15,10 @@ final class FrameRenderer {
     let noise: NoiseFields
     private let scenePass: ScenePass
     private let postPass: PostProcessPass
-    private var targets: SceneTargets?
+    /// Intermediate targets per output size (5.2: displays of different
+    /// sizes share this renderer), most recently used last.
+    private var targetCache: [SceneTargets] = []
+    static let maximumCachedTargets = 4
 
     init(context: RenderContext, quality: RenderQuality) throws {
         self.context = context
@@ -52,11 +55,22 @@ final class FrameRenderer {
     }
 
     private func targets(width: Int, height: Int) throws -> SceneTargets {
-        if let targets, targets.width == width, targets.height == height { return targets }
+        if let index = targetCache.firstIndex(where: { $0.width == width && $0.height == height }) {
+            let found = targetCache[index]
+            if index != targetCache.count - 1 {
+                targetCache.remove(at: index)
+                targetCache.append(found)
+            }
+            return found
+        }
         let fresh = try SceneTargets(device: context.device, width: width, height: height)
-        targets = fresh
+        targetCache.append(fresh)
+        if targetCache.count > Self.maximumCachedTargets { targetCache.removeFirst() }
         return fresh
     }
+
+    /// Number of target sets held (tests).
+    var cachedTargetCount: Int { targetCache.count }
 
     /// Wrap period of the fog drift clock: the fog's drift (shader
     /// `kFogWind`) moves a whole number of texture periods in this time, so the

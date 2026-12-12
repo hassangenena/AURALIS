@@ -141,7 +141,11 @@ struct BandPulse: Sendable {
 
     /// Returns true when a new hit fired this update.
     @discardableResult
-    mutating func update(level: Float, dt: Double, allowHits: Bool = true) -> Bool {
+    /// `allowHits` false: a hit is consumed without a pulse but still
+    /// reported (`lastDetection`), e.g. one already shown by prediction.
+    /// `isGenuine` false: a hit is consumed and not reported at all, e.g. a
+    /// snare's body reaching the kick's bands (5.2 feedback).
+    mutating func update(level: Float, dt: Double, allowHits: Bool = true, isGenuine: Bool = true) -> Bool {
         lastDetection = nil
         guard dt > 0, level.isFinite else { return false }
         sinceLast += dt
@@ -157,6 +161,11 @@ struct BandPulse: Sendable {
             return false
         }
         guard strength >= threshold, sinceLast >= refractory else { return false }
+        guard isGenuine else {
+            rising = true
+            climbing = false
+            return false
+        }
         lastDetection = strength
         guard allowHits else {
             // A hit already shown another way (a predicted beat): consume it
@@ -220,6 +229,12 @@ struct AudioSmoothing: Sendable {
     var kickPattern = HitPattern.kicks
     var snarePattern = HitPattern()
     private var predictedKicks = 0
+    /// Previous raw low and mid levels, to tell a kick (the low bands jump
+    /// most) from a snare or tom whose body also reaches the bass band.
+    private var previousLow: Float = 0
+    private var previousMid: Float = 0
+    private var previousSub: Float = 0
+    private var previousBass: Float = 0
     private var detectedKicks = 0
     private var predictedSnares = 0
     private var detectedSnares = 0
@@ -259,10 +274,22 @@ struct AudioSmoothing: Sendable {
         _ = beats.process(raw)
         // No predictions into silence (a song that has stopped).
         let grid = raw.isSilent ? nil : beats.grid
+        let low = (raw.bands.subBass + raw.bands.bass) / 2
+        let mid = (raw.bands.mid + raw.bands.highMid) / 2
+        // A kick: the low bands jump more than the mids (not a snare), and
+        // the sub-bass (20–60 Hz, where a kick's weight sits) jumps at least
+        // half as much as the bass band (not a tom or a snare's body, which
+        // stay above ~100 Hz).
+        let subRise = raw.bands.subBass - previousSub, bassRise = raw.bands.bass - previousBass
+        let kickLike = low - previousLow > mid - previousMid && subRise >= 0.5 * bassRise
+        previousLow = low
+        previousMid = mid
+        previousSub = raw.bands.subBass
+        previousBass = raw.bands.bass
         let (kicksShown, kicksPredicted) = Self.drum(&kickPulse, &kickPattern, grid: grid, time: raw.time, dt: dt,
-                                                     level: (raw.bands.subBass + raw.bands.bass) / 2, lead: beatLead)
+                                                     level: low, lead: beatLead, isGenuine: kickLike)
         let (snaresShown, snaresPredicted) = Self.drum(&snarePulse, &snarePattern, grid: grid, time: raw.time, dt: dt,
-                                                       level: (raw.bands.mid + raw.bands.highMid) / 2, lead: beatLead)
+                                                       level: mid, lead: beatLead)
         if kicksShown { detectedKicks += 1 }
         if kicksPredicted { predictedKicks += 1 }
         if snaresShown { detectedSnares += 1 }
@@ -294,9 +321,11 @@ struct AudioSmoothing: Sendable {
     /// One drum for one frame: learn, predict, detect. Returns whether a
     /// detected hit was shown and whether a predicted one was.
     private static func drum(_ pulse: inout BandPulse, _ pattern: inout HitPattern, grid: BeatGrid?,
-                             time: Double, dt: Double, level: Float, lead: Double) -> (shown: Bool, predicted: Bool) {
+                             time: Double, dt: Double, level: Float, lead: Double,
+                             isGenuine: Bool = true) -> (shown: Bool, predicted: Bool) {
         let predicted = grid.flatMap { pattern.advance(now: time, grid: $0, lead: lead) }
-        let shown = pulse.update(level: level, dt: dt, allowHits: !pattern.covers(time, grid: grid))
+        let shown = pulse.update(level: level, dt: dt, allowHits: !pattern.covers(time, grid: grid),
+                                 isGenuine: isGenuine)
         if let grid, let strength = pulse.lastDetection {
             pattern.record(hitAt: time, strength: strength, grid: grid)
         }
