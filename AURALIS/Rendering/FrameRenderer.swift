@@ -32,11 +32,12 @@ final class FrameRenderer {
         var uniforms = Self.makeUniforms(state: state,
                                          targetSize: SIMD2(Float(output.width), Float(output.height)),
                                          quality: quality,
-                                         particleCount: particles.capacity)
+                                         particleCount: Self.activeParticles(capacity: particles.capacity,
+                                                                             density: state.particleDensity))
 
         let ordered = Self.sortedNearToFar(state.structures, from: state.camera.position)
         var structures = Self.makeStructureData(ordered, worldTime: state.worldTime,
-                                                palette: state.lighting.palette)
+                                                palette: state.lighting.palette, growth: state.organism.growth)
         uniforms.structureCount = Int32(min(ordered.count, Self.maxStructures))
         // Fog drift clock, wrapped so float precision never degrades the
         // volume's motion (the fog field tiles every 8 noise cells anyway).
@@ -93,12 +94,12 @@ final class FrameRenderer {
     /// GPU layout of the world's structures, always `maxStructures` entries
     /// (a fixed-size upload; unused entries are zero and never read).
     static func makeStructureData(_ structures: [StructureState], worldTime: Double,
-                                  palette: ScenePalette) -> [StructureData] {
+                                  palette: ScenePalette, growth: Float = 0) -> [StructureData] {
         var data = [StructureData](repeating: StructureData(), count: maxStructures)
         for (index, structure) in structures.prefix(maxStructures).enumerated() {
             // Each structure runs on its own clock phase so forms never move in sync.
             let clock = worldTime + Double(structure.seed) * 13
-            let lobes = organismLobes(time: clock, spread: structure.lobeSpread)
+            let lobes = grown(organismLobes(time: clock, spread: structure.lobeSpread), by: growth)
             data[index] = StructureData(
                 centerScale: SIMD4(structure.center, structure.scale),
                 parameters: SIMD4(structure.presence, structure.seed, structure.detail, Float(clock)),
@@ -122,6 +123,34 @@ final class FrameRenderer {
             let radius = Float(0.62 - 0.07 * fi + 0.08 * sin(time * 0.21 + fi))
             return SIMD4(center, radius)
         }
+    }
+
+    /// Lobes reaching outward and swelling with `growth` (5.1c), kept
+    /// inside the bounding sphere the shaders assume (with a margin for
+    /// surface detail and warp).
+    static func grown(_ lobes: [SIMD4<Float>], by growth: Float) -> [SIMD4<Float>] {
+        guard growth != 0, growth.isFinite else { return lobes }
+        let g = min(max(growth, -0.3), 1)
+        return lobes.map { lobe in
+            let original = SIMD3(lobe.x, lobe.y, lobe.z)
+            let radius = lobe.w * (1 + 0.15 * g)
+            var center = original * (1 + 0.35 * g)
+            // Growth may not push a lobe past the limit (or past where it
+            // already was, so the limit never pulls a lobe in at g ≈ 0).
+            let allowed = max(simd_length(original) + lobe.w, maximumLobeReach) - radius
+            let reach = simd_length(center)
+            if reach > allowed, reach > 0 { center *= max(allowed, 0) / reach }
+            return SIMD4(center, radius)
+        }
+    }
+
+    /// Farthest a lobe's surface may reach from the centre (local units);
+    /// the shaders' bounding radius is 3.
+    static let maximumLobeReach: Float = 2.45
+
+    /// Particles simulated and drawn for a density setting (0…1).
+    static func activeParticles(capacity: Int, density: Float) -> Int {
+        Int((Float(capacity) * min(max(density, 0), 1)).rounded())
     }
 
     /// Builds the GPU constants for one frame.
@@ -154,7 +183,10 @@ final class FrameRenderer {
             structureCount: 0,
             surfaceTime: Float(state.surfaceTime),
             warpAmount: state.warpAmount,
-            lighting: Materials.sceneLighting(state.lighting)
+            lighting: Materials.sceneLighting(state.lighting),
+            organismShape: SIMD4(state.organism.twist, state.organism.stretch,
+                                 state.organism.ripple, state.organism.ridges),
+            organismLight: SIMD4(state.organism.innerColor * max(state.organism.innerLight, 0), 0)
         )
     }
 }

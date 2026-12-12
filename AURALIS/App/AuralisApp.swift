@@ -12,6 +12,12 @@ struct AuralisApp: App {
         }
         .menuBarExtraStyle(.menu)
 
+        Window("AURALIS Settings", id: SettingsView.windowID) {
+            SettingsView(appState: appDelegate.appState)
+        }
+        .windowResizability(.contentMinSize)
+        .defaultLaunchBehavior(UserDefaults.standard.bool(forKey: "openSettings") ? .presented : .suppressed)
+
         Window("AURALIS Audio Debug", id: AudioDebugView.windowID) {
             AudioDebugView(appState: appDelegate.appState)
         }

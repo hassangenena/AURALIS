@@ -211,3 +211,37 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 **Soft limits (4.4).** Offsets are eased into their range (linear to 70% of a bound, then tanh) instead of hard-clamped, so several routes adding up approach a limit smoothly instead of flattening against it.
 
 **Expressive reactions (layer B) were built in 4.3 and then removed at the owner's request (2026-12-11).** Three versions were tried live: novelty events with an adaptive threshold (felt random, too subtle), pulses on every bar's downbeat kick from a kick/tempo/bar tracker, predicted 0.12 s ahead to cover the pipeline delay (on the kick, but too frequent), and the same pulses every fourth bar. The owner did not want the feature. This departs from spec §4.4 (layer B), by the owner's decision. The music response is the continuous layer only. The work is kept in git stash `4.3 expressive reactions` (BeatTracker, ExpressiveReactions, particle scatter uniform, tests) in case it is wanted later.
+
+## TD-021 Settings and quality presets: user multipliers applied after the music, presets as RenderQuality values
+
+**Decision (2026-12-12, milestone 5.1):** user controls are a `VisualSettings` value of multipliers (1 = as the world makes it) applied to the state after the simulation and the BehaviorEngine, and quality presets are three fixed `RenderQuality` values the renderer can swap live.
+
+**Alternatives compared:**
+- **Controls as extra routes or offsets in the BehaviorEngine:** one mechanism, but user choices would then be mixed with the music's soft limits and presence envelope, and "deformation 0" would not reliably mean no deformation.
+- **Multipliers after the music (chosen):** simple to reason about (the user scales the final world), cannot fight the music's limits, and leaves the autonomous and music layers untouched. Speed controls go through the existing integrated clocks so they never cause a jump.
+- **Free-form quality (separate sliders for scale, steps, particles):** more control, but invites combinations that miss the frame budget; three presets are what spec §8 asks for.
+
+**Live quality switch:** `MetalRenderer.setQuality` builds the new `FrameRenderer` first and swaps it in only if that succeeds, so a failure keeps the old preset. The particle buffer is re-created, so particles respawn once.
+
+**Settings storage:** one JSON blob in UserDefaults (`settings.v1`), decoded tolerantly (missing keys keep defaults, values are clamped), so settings from older or newer builds still load.
+
+**All presets at 30 FPS.** Medium measures 6–10 ms of GPU time on the M1 Air, which would fit 60 FPS, but the timing problem 60 FPS would help (hits arriving late) was solved by prediction instead (TD-022), at no power cost.
+
+## TD-022 Beat-level hits with predicted kicks, and organism responses to musical content
+
+**Decision (2026-12-12, milestone 5.1):** a hit layer of event signals (kick, snare, hi-hat) drives short responses; kicks are shown at the beat tracker's predicted beat while it is locked; three spectral content estimates (voice-range tonality, harmonic centre, harmonic change) drive new organism parameters (twist, stretch, skin shiver, wrinkles, lobe growth, inner light).
+
+**Hits.** `BandPulse` detects a band's level jumping above its own ~0.25 s baseline, in normalized decibels (so independent of loudness), follows the hit to its peak and decays in ~0.12 s; a held level or bass line does not keep it up. Kick: sub-bass + bass; snare: mid + high-mid; hi-hat: high. Event signals skip the adaptive normalization (it would turn the gaps between hits into a steady offset) and the reactivity time scaling.
+
+**Timing: prediction rather than lower latency.** Live, detected hits felt slightly off. The delay from sound to screen is ~100–130 ms (33 ms measured capture latency, ~10–40 ms for the hit to show in the 85 ms analysis window, up to a 33 ms frame wait and the display pipeline). Compared: (a) shorter analysis windows or time-domain filters (saves ~20–30 ms at most), (b) 60 FPS (saves ~30 ms, costs power), (c) predicting kicks from the tempo (chosen: removes the whole delay on steady music, and it was what made 4.3's pulses feel on the kick). `BeatTracker` (from the removed 4.3 work) locks a beat grid to the kicks; while it is locked, kicks fire `beatLead` = 0.11 s before the predicted beat, and the detected kick near that beat is consumed silently. Off-grid kicks and unlocked music fall back to detection. This restores only the tracker, not 4.3's bar pulses.
+
+**Learned drum patterns (5.1d).** Live, the zoom on kicks and drums still felt slightly late. Logging the tracker showed it locked (79 BPM, confidence 1.0) but only half the kicks fell on the beat; the syncopated half, and every snare, were detected and therefore late. Compared: (a) a larger lead for everything (would make on-beat hits early), (b) faster detection (cannot remove ~0.1 s), (c) learning the pattern (chosen). `HitPattern` keeps, per drum, a leaky probability (rate 0.3 per bar) for each of the 16 sixteenth-note slots of a four-beat cycle on the locked grid, learned from every detected hit (shown or consumed); slots at or above 0.55 are fired `beatLead` early, and detected hits in a fired slot are consumed. Kick slots on the beat start at 0.6, so the previous behaviour holds from the moment of lock; a slot that stops hitting drops below the threshold within about a bar. The cycle need not start on the downbeat. No prediction while the audio is silent. On the next song the log showed 104 snares predicted against about 50 detected (mostly before lock), and the owner found the hits on time.
+
+**Reactivity setting.** 0…2: continuous routes' attack and release scale by 2^(1 − reactivity); hit routes scale by reactivity. 1 is the standard.
+
+**Musical content (spectral estimates, not source separation).** Chroma from 110–2 000 Hz folded onto the circle of fifths gives a harmonic centre (its direction becomes the inner light's hue, so related chords get related colours; its length is clarity) and harmonic change (1 − cosine similarity of ~0.1 s and ~1.5 s chroma averages). Voice is the voice range's (250–3 500 Hz) share of the spectrum × tonality (1 − spectral flatness, with noise's ~0.56 flatness as zero) × level. A lead synth or guitar counts as voice; this is stated in the README.
+
+**Organism parameters.** Additive targets, 0…1, applied in `Organism.h`: stretch (vertical, volume roughly kept) and twist distort the local frame, and the distance is scaled by the stretch so it stays conservative; the bounding sphere widens with the stretch. Growth moves lobes outward on the CPU, never past 2.45 units or past where a lobe already was (so it is continuous at zero). The inner light reuses the luminous material's vein field for every material.
+
+**Skin, revised.** The first skin effects (sine ripples travelling up the body, sine bands around it) looked cheap to the owner: geometric patterns laid on the body. They were replaced by effects made of the body's own noise: a finer third octave of the detail noise (shiver, on hi-hats, settling over ~0.25 s) and ridged noise creases (wrinkles, on harmony). The owner found it better.
+

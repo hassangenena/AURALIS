@@ -73,6 +73,37 @@ struct AudioFeatures: Equatable, Sendable {
     /// Short controlled pulse after a detected transient (0…1). Zero in raw
     /// frames; set by `AudioSmoothing`.
     var transient: Float = 0
+    /// Short pulse on a low-frequency hit (kick drum), 0…1, and on a
+    /// mid-frequency hit (snare, clap): set by `AudioSmoothing` (5.1b).
+    /// Zero in raw frames.
+    var kick: Float = 0
+    var snare: Float = 0
+    /// Short pulse on a high-frequency hit (hi-hat, shaker, ride), 0…1
+    /// (5.1c, set by `AudioSmoothing`).
+    var hat: Float = 0
+    /// Beat tracking (diagnostics, set by `AudioSmoothing`): tempo (0 =
+    /// unknown), grid confidence, whether kicks are being predicted, and
+    /// running counts of kicks shown by prediction and by detection.
+    var beatBPM: Float = 0
+    var beatConfidence: Float = 0
+    var beatLocked = false
+    var predictedKicks = 0
+    var detectedKicks = 0
+    var predictedSnares = 0
+    var detectedSnares = 0
+
+    /// Musical content (5.1c). These are spectral estimates, not source
+    /// separation: "voice" is tonal energy in the voice range, so a lead
+    /// synth or guitar counts too.
+    /// Tonal energy in 250–3 500 Hz, 0…1.
+    var voice: Float = 0
+    /// Pitch content folded onto the circle of fifths: the direction is the
+    /// harmonic centre (related keys and chords point close together), the
+    /// length (0…1) how clearly one centre dominates.
+    var tonalVector = SIMD2<Float>(0, 0)
+    /// How much the pitch content just moved away from the last ~1.5 s
+    /// (chord and note changes), 0…1.
+    var harmonicChange: Float = 0
 
     /// Lowest level reported (dBFS); anything quieter reads as this.
     static let floorDB: Float = -90

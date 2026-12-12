@@ -37,9 +37,12 @@ final class AppState {
     /// so the permission prompt appears only when asked for).
     private(set) var isAudioEnabled = UserDefaults.standard.bool(forKey: AppState.audioEnabledKey)
     private(set) var audio = AudioCaptureController.Snapshot()
+    /// User settings (5.1): quality preset and visual controls. Persisted.
+    private(set) var settings = AppSettings.load(logger: Logger(subsystem: "local.auralis.AURALIS", category: "App"))
 
     @ObservationIgnored private var desktopManager: DesktopManager?
     @ObservationIgnored private var simulation: WorldSimulation?
+    @ObservationIgnored private var renderer: MetalRenderer?
     @ObservationIgnored private var performanceMonitor: PerformanceMonitor?
     @ObservationIgnored private var statsTimer: Timer?
     @ObservationIgnored private let logger = Logger(subsystem: "local.auralis.AURALIS", category: "App")
@@ -70,8 +73,11 @@ final class AppState {
                 guard case .running = snapshot.state else { return nil }
                 return snapshot.smoothed
             }
-            let renderer = try MetalRenderer(context: context, simulation: simulation, performance: monitor)
+            simulation.setVisualSettings(settings.visual)
+            let renderer = try MetalRenderer(context: context, simulation: simulation, performance: monitor,
+                                             quality: settings.quality.quality)
             self.simulation = simulation
+            self.renderer = renderer
             let manager = DesktopManager(renderer: renderer)
             manager.onRenderingActiveChanged = { [weak self] _ in self?.refreshStatus() }
             desktopManager = manager
@@ -108,6 +114,27 @@ final class AppState {
         desktopManager.setUserPaused(paused)
         refreshStatus()
     }
+
+    /// Changes settings, applies them live and saves them.
+    func updateSettings(_ change: (inout AppSettings) -> Void) {
+        var next = settings
+        change(&next)
+        next.visual = next.visual.clamped()
+        guard next != settings else { return }
+        if next.quality != settings.quality, let renderer {
+            do {
+                try renderer.setQuality(next.quality.quality)
+            } catch {
+                logger.error("Quality change failed, keeping \(self.settings.quality.rawValue, privacy: .public): \(String(describing: error), privacy: .public)")
+                next.quality = settings.quality
+            }
+        }
+        if next.visual != settings.visual { simulation?.setVisualSettings(next.visual) }
+        settings = next
+        settings.save(logger: logger)
+    }
+
+    func resetSettings() { updateSettings { $0 = .standard } }
 
     /// Turns system-audio analysis on or off. The first time it is turned
     /// on, macOS asks for the System Audio Recording permission.
@@ -152,7 +179,7 @@ final class AppState {
         if audioTicks % 8 == 0, audio.state == .running {
             let f = audio.smoothed
             let bands = f.bands.values.map { String(format: "%.2f", $0) }.joined(separator: " ")
-            audioLogger.info("\(String(format: "%.1f dB peak %.2f centroid %.0f Hz flux %.2f onset %.2f var %.2f DR %.1f dB", f.loudnessDB, f.peak, f.spectralCentroid, f.spectralFlux, f.onsetStrength, f.energyVariation, f.dynamicRange), privacy: .public) bands [\(bands, privacy: .public)] frames \(self.audio.framesAnalysed) onsets \(self.audio.onsetCount) | \(String(format: "latency %.1f ms max %.1f, proc %.0f µs, chunk %d, gaps %d lost %.0f idle skips %d", self.audio.delivery.latencyMs, self.audio.delivery.maxLatencyMs, self.audio.delivery.processingMicroseconds, self.audio.delivery.chunkFrames, self.audio.delivery.gapCount, self.audio.delivery.lostSamples, self.audio.delivery.idleSkips), privacy: .public)")
+            audioLogger.info("\(String(format: "%.1f dB peak %.2f centroid %.0f Hz flux %.2f onset %.2f var %.2f DR %.1f dB", f.loudnessDB, f.peak, f.spectralCentroid, f.spectralFlux, f.onsetStrength, f.energyVariation, f.dynamicRange), privacy: .public) bands [\(bands, privacy: .public)] frames \(self.audio.framesAnalysed) onsets \(self.audio.onsetCount) | \(String(format: "latency %.1f ms max %.1f, proc %.0f µs, chunk %d, gaps %d lost %.0f idle skips %d", self.audio.delivery.latencyMs, self.audio.delivery.maxLatencyMs, self.audio.delivery.processingMicroseconds, self.audio.delivery.chunkFrames, self.audio.delivery.gapCount, self.audio.delivery.lostSamples, self.audio.delivery.idleSkips), privacy: .public) | \(String(format: "beat %.0f BPM conf %.2f %@ kicks predicted %d detected %d, snares predicted %d detected %d", f.beatBPM, f.beatConfidence, f.beatLocked ? "locked" : "unlocked", f.predictedKicks, f.detectedKicks, f.predictedSnares, f.detectedSnares), privacy: .public)")
             if let behavior = simulation?.behaviorOutput {
                 audioLogger.info("Behavior: \(String(format: "presence %.2f speed %+.2f deform %+.2f flow %+.2f particles %+.2f exposure %+.2f bloom %+.2f warp %+.2f expand %+.3f surface %+.2f temp %+.2f camera %+.2f float %.2f", behavior.presence, behavior[.evolutionSpeed], behavior[.deformation], behavior[.particleFlow], behavior[.particleBrightness], behavior[.exposure], behavior[.bloom], behavior[.structureWarp], behavior[.expansion], behavior[.surfaceMotion], behavior[.colorTemperature], behavior[.cameraMotion], behavior[.cameraFloat]), privacy: .public)")
             }

@@ -46,18 +46,25 @@ final class ParticleSystem {
         encoder.setTexture(noise.warpField, index: 0)
         encoder.setTexture(noise.detailField, index: 1)
         if needsInitialization {
-            dispatch(initializePipeline, on: encoder)
+            // Initialise the whole buffer, not just the active share, so a
+            // higher density later reveals properly spawned particles.
+            var all = uniforms
+            all.particleCount = Int32(capacity)
+            encoder.setBytes(&all, length: MemoryLayout<FrameUniforms>.stride, index: 1)
+            dispatch(initializePipeline, count: capacity, on: encoder)
+            encoder.setBytes(&uniforms, length: MemoryLayout<FrameUniforms>.stride, index: 1)
             needsInitialization = false
             // Within one compute encoder, dispatches touching the same buffer
             // are ordered by Metal's automatic hazard tracking (default
             // serial dispatch type), so update sees initialised data.
         }
-        dispatch(updatePipeline, on: encoder)
+        dispatch(updatePipeline, count: Int(uniforms.particleCount), on: encoder)
         encoder.endEncoding()
     }
 
     /// Draws particles additively on top of the scene, depth-faded against it.
     func encodeDraw(into commandBuffer: MTLCommandBuffer, targets: SceneTargets, uniforms: inout FrameUniforms) {
+        guard uniforms.particleCount > 0 else { return }   // particles turned off
         let pass = MTLRenderPassDescriptor()
         pass.colorAttachments[0].texture = targets.hdrColor
         pass.colorAttachments[0].loadAction = .load
@@ -72,14 +79,14 @@ final class ParticleSystem {
         encoder.endEncoding()
     }
 
-    private func dispatch(_ pipeline: MTLComputePipelineState, on encoder: MTLComputeCommandEncoder) {
+    private func dispatch(_ pipeline: MTLComputePipelineState, count: Int, on encoder: MTLComputeCommandEncoder) {
         encoder.setComputePipelineState(pipeline)
         let width = pipeline.threadExecutionWidth
         let threadsPerGroup = MTLSize(width: width * max(1, pipeline.maxTotalThreadsPerThreadgroup / width / 2),
                                       height: 1, depth: 1)
         // dispatchThreads handles the non-multiple tail (Apple GPUs support
         // non-uniform threadgroups); kernels also bounds-check the index.
-        encoder.dispatchThreads(MTLSize(width: capacity, height: 1, depth: 1),
+        encoder.dispatchThreads(MTLSize(width: max(min(count, capacity), 1), height: 1, depth: 1),
                                 threadsPerThreadgroup: threadsPerGroup)
     }
 }

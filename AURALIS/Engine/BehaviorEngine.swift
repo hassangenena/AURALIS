@@ -1,4 +1,5 @@
 import Foundation
+import simd
 
 /// Per-target offsets the BehaviorEngine produces (milestone 4.1, TD-020).
 /// Zero everywhere means "the world as the simulation made it".
@@ -10,6 +11,10 @@ struct BehaviorOutput: Equatable, Sendable {
     /// Where each signal (`AudioSignal.allCases` order) sits in its recent
     /// range, 0…1 (diagnostics, 4.4).
     var signalLevels = [Float](repeating: 0.5, count: AudioSignal.allCases.count)
+    /// The music's harmonic centre on the circle of fifths (smoothed,
+    /// 5.1c): the direction picks the inner light's hue, the length how
+    /// clearly (0 = no clear centre: the palette's own accent).
+    var harmonicCentre = SIMD2<Float>(0, 0)
 
     static let neutral = BehaviorOutput()
 
@@ -39,10 +44,36 @@ struct BehaviorOutput: Equatable, Sendable {
         state.colorTemperature = base.colorTemperature + self[.colorTemperature]
         state.cameraFloat = base.cameraFloat + self[.cameraFloat]
         state.camera.position += CameraFloat.offset(amplitude: state.cameraFloat, time: state.cameraTime)
+        state.camera.position += CameraPunch.offset(amount: self[.cameraPunch], camera: state.camera)
         if state.structureScale != 1 {
             for index in state.structures.indices { state.structures[index].scale *= state.structureScale }
         }
         state.lighting.palette = ColorTemperature.apply(state.colorTemperature, to: state.lighting.palette)
+        state.organism = OrganismState(
+            twist: self[.twist], stretch: self[.stretch], ripple: self[.ripple], ridges: self[.ridges],
+            growth: self[.growth], innerLight: self[.innerLight],
+            innerColor: Self.innerColor(centre: harmonicCentre, accent: state.lighting.palette.accent))
+    }
+
+    /// Inner-light colour: a hue around the colour wheel for the harmonic
+    /// centre, blended with the palette's accent by how clear the centre is,
+    /// so the light stays in the world's palette when the harmony is vague.
+    static func innerColor(centre: SIMD2<Float>, accent: SIMD3<Float>) -> SIMD3<Float> {
+        let clarity = min(simd_length(centre) * 3, 1)
+        guard clarity > 0 else { return accent }
+        var hue = atan2(centre.y, centre.x) / (2 * .pi)
+        if hue < 0 { hue += 1 }
+        // HSV(hue, 0.7, 1) → RGB.
+        let k = SIMD3<Float>(5, 3, 1)
+        var rgb = SIMD3<Float>(repeating: 0)
+        for i in 0..<3 {
+            let x = (k[i] + hue * 6).truncatingRemainder(dividingBy: 6)
+            rgb[i] = 1 - 0.7 * max(min(min(x, 4 - x), 1), 0)
+        }
+        // Linear light, brightness matched to the accent.
+        let target = max(simd_reduce_max(accent), 0.2)
+        let hued = rgb * rgb * target
+        return accent + (hued - accent) * (clarity * 0.8)
     }
 }
 
@@ -127,11 +158,31 @@ func softClamp(_ value: Float, to range: ClosedRange<Float>, knee: Float) -> Flo
     return value >= 0 ? side(value, range.upperBound) : -side(-value, -range.lowerBound)
 }
 
+/// A brief move of the camera toward its subject on a kick (5.1b). The
+/// camera keeps its aim, so the view zooms in for a moment and settles
+/// back with the route's release.
+enum CameraPunch {
+    /// Share of the distance to the target at full strength (~0.2 units at
+    /// the usual ~5).
+    static let maximumFraction: Float = 0.04
+
+    static func offset(amount: Float, camera: CameraState) -> SIMD3<Float> {
+        guard amount > 0 else { return .zero }
+        return (camera.target - camera.position) * (min(amount, 1) * maximumFraction)
+    }
+}
+
 struct BehaviorEngine: Sendable {
     private(set) var configuration: MappingConfiguration
+    /// User setting (5.1b), 0…2, 1 = standard: how quickly the continuous
+    /// routes follow the music (their times scale by 2^(1 − reactivity))
+    /// and how strongly hits register (hit routes scale by reactivity).
+    private(set) var reactivity: Float = 1
     private var routeEnvelopes: [EnvelopeFollower]
     private var presence: EnvelopeFollower
     private var normalizers: [SignalNormalizer]
+    private var centreX = ExponentialSmoother(timeConstant: 0.8)
+    private var centreY = ExponentialSmoother(timeConstant: 0.8)
     private(set) var output = BehaviorOutput.neutral
 
     init(configuration: MappingConfiguration = .standard) {
@@ -141,6 +192,7 @@ struct BehaviorEngine: Sendable {
         normalizers = AudioSignal.allCases.map {
             SignalNormalizer(timeConstant: configuration.adaptationTime, minimumSpread: $0.minimumSpread)
         }
+        applyReactivityTimes()
     }
 
     /// Advances by `dt` seconds. `features` is nil when audio analysis is
@@ -165,17 +217,29 @@ struct BehaviorEngine: Sendable {
             }
         }
         next.signalLevels = relative
+        // Harmonic centre: follows the music while it plays, fades to "no
+        // clear centre" with presence when it stops.
+        if let features, listening {
+            centreX.update(features.tonalVector.x, dt: dt)
+            centreY.update(features.tonalVector.y, dt: dt)
+        } else {
+            centreX.update(0, dt: dt)
+            centreY.update(0, dt: dt)
+        }
+        next.harmonicCentre = SIMD2(centreX.value, centreY.value)
         let adaptation = min(max(configuration.adaptation, 0), 1)
         for (index, route) in configuration.routes.enumerated() {
             // With no audio, each route's envelope releases toward zero.
             let shaped = features.map { features -> Float in
                 let absolute = route.curve(route.source.value(in: features))
+                if route.source.isEvent { return absolute }
                 let unit = relative[route.source.index]
                 let adaptive = route.curve.gamma == 1 ? unit : pow(unit, route.curve.gamma)
                 return absolute + (adaptive - absolute) * adaptation
             } ?? 0
             let level = routeEnvelopes[index].update(shaped, dt: dt)
-            next[route.target] += level * route.amount * sensitivity * presenceLevel
+            let gain = route.source.isEvent ? max(reactivity, 0) : 1
+            next[route.target] += level * route.amount * gain * sensitivity * presenceLevel
         }
         for target in VisualTarget.allCases {
             next[target] = softClamp(next[target], to: target.range, knee: configuration.saturationKnee)
@@ -184,11 +248,38 @@ struct BehaviorEngine: Sendable {
         return next
     }
 
+    /// Changes only the global sensitivity (user setting, 5.1); envelopes
+    /// and learned ranges are kept, so the change eases in.
+    mutating func setSensitivity(_ sensitivity: Float) {
+        configuration.sensitivity = max(sensitivity, 0)
+    }
+
+    /// Changes the reactivity (user setting, 5.1b). Envelope values are
+    /// kept, so only the speed of what follows changes.
+    mutating func setReactivity(_ reactivity: Float) {
+        self.reactivity = min(max(reactivity.isFinite ? reactivity : 1, 0), 2)
+        applyReactivityTimes()
+    }
+
+    /// Scale for continuous routes' attack and release: 2× slower at
+    /// reactivity 0, as set at 1, 2× faster at 2.
+    static func timeScale(reactivity: Float) -> Double { Double(pow(2, 1 - reactivity)) }
+
+    private mutating func applyReactivityTimes() {
+        let scale = Self.timeScale(reactivity: reactivity)
+        for (index, route) in configuration.routes.enumerated() {
+            let factor = route.source.isEvent ? 1 : scale
+            routeEnvelopes[index].attack = route.attack * factor
+            routeEnvelopes[index].release = route.release * factor
+        }
+    }
+
     /// Replaces the mapping, keeping the current presence so the world does
     /// not jump. Route envelopes restart from zero and rise at their attack.
     mutating func setConfiguration(_ configuration: MappingConfiguration) {
         self.configuration = configuration
         routeEnvelopes = configuration.routes.map { EnvelopeFollower(attack: $0.attack, release: $0.release) }
+        applyReactivityTimes()
         presence.attack = configuration.presenceAttack
         presence.release = configuration.presenceRelease
         for index in normalizers.indices { normalizers[index].timeConstant = configuration.adaptationTime }

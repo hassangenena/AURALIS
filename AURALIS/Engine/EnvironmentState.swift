@@ -41,6 +41,9 @@ struct EnvironmentState: Equatable, Sendable {
     /// White balance of lights and atmosphere: 0 = the palette as is,
     /// positive cooler, negative warmer (−1…1).
     var colorTemperature: Float = 0
+    /// Music-driven changes of the organisms' form, skin and inner light
+    /// (5.1c). All zero without music.
+    var organism = OrganismState()
     /// Structures currently in the world (anchor first), from WorldGenerator.
     var structures: [StructureState] = [StructureState.anchor]
 
@@ -55,6 +58,8 @@ struct EnvironmentState: Equatable, Sendable {
     var particleFlow: Float = 1
     /// Particle light multiplier (0 hides particles).
     var particleBrightness: Float = 1
+    /// Share of the particle buffer simulated and drawn (user setting, 5.1).
+    var particleDensity: Float = 1
 
     // MARK: Light and post-processing
 
@@ -86,4 +91,24 @@ struct CameraState: Equatable, Sendable {
     var up = SIMD3<Float>(0, 1, 0)
     /// Vertical field of view in radians.
     var verticalFieldOfView: Float = 0.75
+}
+
+/// Music-driven organism changes (5.1c). Amounts are 0…1 (stretch and
+/// growth may go slightly negative: the body squats, the lobes pull in);
+/// the shader turns them into geometry (Shaders/Organism.h).
+struct OrganismState: Equatable, Sendable {
+    /// Twist about the vertical axis.
+    var twist: Float = 0
+    /// Vertical elongation (volume roughly kept).
+    var stretch: Float = 0
+    /// Skin shiver: a finer layer of the surface noise rises (hi-hats).
+    var ripple: Float = 0
+    /// Wrinkles: creases along the surface noise (harmony).
+    var ridges: Float = 0
+    /// Lobes reach outward and swell.
+    var growth: Float = 0
+    /// Glowing veins inside the body.
+    var innerLight: Float = 0
+    /// Colour of the inner light (linear), from the music's harmonic centre.
+    var innerColor = SIMD3<Float>(0.6, 0.8, 1.0)
 }

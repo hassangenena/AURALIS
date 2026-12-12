@@ -41,6 +41,20 @@ final class AudioAnalyzer {
     private let bandBins: [Range<Int>]
     private let centroidBins: Range<Int>
     private let binFrequencies: [Float]
+    /// Pitch analysis (5.1c): bins of 110–2 000 Hz with their pitch class
+    /// (0 = C), and the voice range 250–3 500 Hz.
+    private let pitchBins: Range<Int>
+    private let pitchClasses: [Int]
+    private let voiceBins: Range<Int>
+    private var voiceScratch: [Float]
+    private var chroma = [Float](repeating: 0, count: 12)
+    private var recentChroma = [Float](repeating: 0, count: 12)
+    private var contextChroma = [Float](repeating: 0, count: 12)
+    /// Unit vector of each pitch class on the circle of fifths.
+    private static let fifths: [SIMD2<Float>] = (0..<12).map {
+        let angle = 2 * Float.pi * Float(($0 * 7) % 12) / 12
+        return SIMD2(cos(angle), sin(angle))
+    }
 
     // Rolling histories for the slower statistics.
     private var fluxHistory: RollingWindow
@@ -76,6 +90,13 @@ final class AudioAnalyzer {
         bandBins = FrequencyBands.edges.map { bin($0.low)..<max(bin($0.high), bin($0.low) + 1) }
         centroidBins = bin(20)..<bin(min(16_000, sampleRate / 2))
         binFrequencies = (0..<bins).map { Float(Double($0) * binWidth) }
+        pitchBins = bin(110)..<bin(2_000)
+        pitchClasses = pitchBins.map {
+            let semitones = 12 * log2(Double($0) * binWidth / 440) + 9   // A = 9 above C
+            return ((Int(semitones.rounded()) % 12) + 12) % 12
+        }
+        voiceBins = bin(250)..<bin(3_500)
+        voiceScratch = [Float](repeating: 0, count: voiceBins.count)
 
         let framesPerSecond = sampleRate / Double(hopSize)
         fluxHistory = RollingWindow(capacity: max(4, Int(Self.onsetWindow * framesPerSecond)))
@@ -177,6 +198,7 @@ final class AudioAnalyzer {
         fluxHistory.removeAll()
         rmsHistory.removeAll()
         loudnessHistory.removeAll()
+        for index in 0..<12 { recentChroma[index] = 0; contextChroma[index] = 0 }
     }
 
     // MARK: - Analysis
@@ -269,6 +291,7 @@ final class AudioAnalyzer {
         if hasPrevious {
             features.spectralFlux = size > 0 ? min(increase / size, 1) : 0
         }
+        analysePitch(into: &features)
         swap(&magnitude, &previousMagnitude)
         hasPrevious = true
 
@@ -286,6 +309,64 @@ final class AudioAnalyzer {
         }
         fluxHistory.append(features.spectralFlux)
         return features
+    }
+
+    /// Voice-range tonality, harmonic centre and harmonic change (5.1c).
+    private func analysePitch(into features: inout AudioFeatures) {
+        // Chroma: power per pitch class.
+        for index in chroma.indices { chroma[index] = 0 }
+        for (offset, bin) in pitchBins.enumerated() where bin < power.count {
+            chroma[pitchClasses[offset]] += power[bin]
+        }
+        let total = chroma.reduce(0, +)
+        guard total > 0 else { return }
+        // Short (~0.1 s) and context (~1.5 s) averages of the normalized
+        // chroma; change = 1 − cosine similarity between them.
+        let dt = Float(frameInterval)
+        let short = 1 - exp(-dt / 0.1), long = 1 - exp(-dt / 1.5)
+        var vector = SIMD2<Float>(0, 0)
+        var dot: Float = 0, recentNorm: Float = 0, contextNorm: Float = 0
+        for index in 0..<12 {
+            let value = chroma[index] / total
+            recentChroma[index] += (value - recentChroma[index]) * short
+            contextChroma[index] += (value - contextChroma[index]) * long
+            vector += Self.fifths[index] * value
+            dot += recentChroma[index] * contextChroma[index]
+            recentNorm += recentChroma[index] * recentChroma[index]
+            contextNorm += contextChroma[index] * contextChroma[index]
+        }
+        features.tonalVector = vector
+        let similarity = recentNorm > 0 && contextNorm > 0 ? dot / (recentNorm * contextNorm).squareRoot() : 1
+        // Chroma vectors are non-negative, so similarity is 0…1; a chord
+        // change typically drops it to 0.7–0.9.
+        features.harmonicChange = min(max((1 - similarity) * 5, 0), 1)
+
+        // Voice: share of the spectrum in the voice range, times how tonal
+        // (not noise-like) it is there: 1 − spectral flatness.
+        guard voiceBins.upperBound <= power.count, voiceBins.count > 1 else { return }
+        var voicePower: Float = 0
+        power.withUnsafeBufferPointer { spectrum in
+            let range = UnsafeBufferPointer(rebasing: spectrum[voiceBins])
+            voicePower = vDSP.sum(range)
+            voiceScratch.withUnsafeMutableBufferPointer { scratch in
+                guard let out = scratch.baseAddress, let input = range.baseAddress else { return }
+                var floor: Float = 1e-12
+                vDSP_vsadd(input, 1, &floor, out, 1, vDSP_Length(range.count))
+                var count = Int32(range.count)
+                vvlogf(out, out, &count)
+            }
+        }
+        let mean = voicePower / Float(voiceBins.count)
+        guard mean > 0 else { return }
+        let geometric = exp(vDSP.mean(voiceScratch))
+        let flatness = min(max(geometric / mean, 0), 1)
+        let allPower = power.withUnsafeBufferPointer { vDSP.sum(UnsafeBufferPointer(rebasing: $0[centroidBins.clamped(to: 0..<$0.count)])) }
+        let share = allPower > 0 ? voicePower / allPower : 0
+        let level = AudioFeatures.normalize(db: AudioFeatures.decibels(power: voicePower))
+        // Noise has a flatness of ~0.56 (exp(−γ) for a Rayleigh spectrum),
+        // so tonality counts only below ~0.55.
+        let tonal = min(max((0.55 - flatness) / 0.45, 0), 1)
+        features.voice = min(max(share * 2.5, 0), 1) * tonal * level
     }
 
     private func dynamicRange() -> Float {

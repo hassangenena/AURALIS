@@ -47,6 +47,22 @@ inline float auralis_structureDistanceImpl(float3 p, constant StructureData& s, 
     float t = s.parameters.w;
 
     p = (p - s.centerScale.xyz) / scale;
+
+    // 0. Music-driven form (5.1c): stretch along the vertical axis (volume
+    //    roughly kept) and twist about it. Both distort distances a little
+    //    (≤ ~25% at the limits); the marcher's under-step covers it, and the
+    //    result is scaled by the stretch so it stays conservative.
+    float stretch = clamp(u.organismShape.y, -0.3f, 1.0f) * 0.35f;
+    float axial = 1.0f + stretch;
+    float radial = rsqrt(axial);
+    p = float3(p.x / radial, p.y / axial, p.z / radial);
+    float twist = clamp(u.organismShape.x, 0.0f, 1.0f) * 0.22f;
+    if (twist > 0.0f) {
+        float angle = twist * p.y;
+        float c = cos(angle), sn = sin(angle);
+        p.xz = float2(c * p.x - sn * p.z, sn * p.x + c * p.z);
+    }
+    float formScale = min(radial, axial) * scale;
     float combinedSeed = u.seed + structureSeed;
     float3 seedOffset = float3(combinedSeed, combinedSeed * 0.73f, combinedSeed * 1.31f);
 
@@ -71,8 +87,10 @@ inline float auralis_structureDistanceImpl(float3 p, constant StructureData& s, 
     //    bound. The bound is discontinuous at the threshold, so callers that
     //    use the distance as a smooth VALUE (ambient occlusion) disable the
     //    skip; otherwise the threshold's contour shows as a dark line (2.4).
-    const float kDetailBound = 0.12f;
-    if (kSkipFarDetail && d > kDetailBound * 2.0f) { return (d - kDetailBound) * scale; }
+    float rippleAmount = clamp(u.organismShape.z, 0.0f, 1.0f) * 0.022f;
+    float ridgeAmount = clamp(u.organismShape.w, 0.0f, 1.0f) * 0.035f;
+    float kDetailBound = 0.12f + rippleAmount + ridgeAmount;
+    if (kSkipFarDetail && d > kDetailBound * 2.0f) { return (d - kDetailBound) * formScale; }
     //    Two-octave fBm. A swizzle + offset decorrelates the second octave
     //    (a rotation, as in auralis_fbm, would break the texture's tiling).
     //    The drift runs on the surface clock, so music can speed the surface
@@ -86,7 +104,27 @@ inline float auralis_structureDistanceImpl(float3 p, constant StructureData& s, 
         : 0.5f * auralis_sampleDetailField(detailField, octave1)
           + 0.25f * auralis_sampleDetailField(detailField, octave2);
     d += u.deformation * detailAmount * 0.11f * detail;
-    return d * scale;
+    // Skin (5.1c, revised after "cheap" live feedback on sine rings and
+    // bands): both effects come from the body's own noise, so they read as
+    // the same tissue reacting, not a pattern laid on top.
+    //  - Shiver (hi-hats): a finer third octave of the same detail noise
+    //    rises for a moment, like goosebumps.
+    //  - Wrinkles (harmony): ridged noise (1 − |n|, sharpened) creases the
+    //    skin along the noise's zero lines, so folds wander organically.
+    if (rippleAmount > 0.0f) {
+        float3 octave3 = octave2.zxy * 2.07f + float3(2.1f, 7.7f, 3.9f);
+        float fine = kPrecise ? auralis_gradientNoisePeriodic(octave3, kDetailFieldPeriod)
+                              : auralis_sampleDetailField(detailField, octave3);
+        d += rippleAmount * fine;
+    }
+    if (ridgeAmount > 0.0f) {
+        float3 creaseInput = q * 1.1f + seedOffset.zxy + float3(0.0f, -0.03f * surfaceClock, 0.0f);
+        float crease = kPrecise ? auralis_gradientNoisePeriodic(creaseInput, kDetailFieldPeriod)
+                                : auralis_sampleDetailField(detailField, creaseInput);
+        float ridge = 1.0f - saturate(abs(crease) * 2.2f);
+        d -= ridgeAmount * ridge * ridge * ridge;
+    }
+    return d * formScale;
 }
 
 /// Fast distance to one structure (texture noise): marching, occlusion, particles.
@@ -127,9 +165,11 @@ inline float3 auralis_structureNormalFast(float3 p, constant StructureData& s, c
     return auralis_structureNormalImpl<false>(p, 0.0025f, s, u, warpField, detailField);
 }
 
-/// World-space bounding radius of a structure (see kOrganismBoundingRadius).
-inline float auralis_structureBoundingRadius(constant StructureData& s) {
-    return kOrganismBoundingRadius * s.centerScale.w;
+/// World-space bounding radius of a structure (see kOrganismBoundingRadius),
+/// widened by the music's vertical stretch (5.1c).
+inline float auralis_structureBoundingRadius(constant StructureData& s, constant FrameUniforms& u) {
+    float axial = 1.0f + max(clamp(u.organismShape.y, -0.3f, 1.0f), 0.0f) * 0.35f;
+    return kOrganismBoundingRadius * axial * s.centerScale.w;
 }
 
 #endif

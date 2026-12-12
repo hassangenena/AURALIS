@@ -95,6 +95,19 @@ static float3 shadeSurface(float3 p, float3 n, float3 viewDirection, float trave
         color += m.emission.rgb * glow * (0.4f + 0.6f * facing);
     }
 
+    // Inner light (5.1c): veins glowing from inside the body, coloured by
+    // the music's harmonic centre. Same vein field as the luminous family,
+    // denser, and strongest where the skin is thin (grazing angles).
+    if (any(u.organismLight.rgb > 0.0f)) {
+        float t = structure.parameters.w;
+        float field = auralis_gradientNoise(local * 2.3f + float3(0.0f, -0.06f * t, 0.04f * t)
+                                            + structure.parameters.y * 2.11f);
+        float vein = 1.0f - smoothstep(0.0f, 0.06f, abs(field));
+        float aura = 1.0f - smoothstep(0.0f, 0.35f, abs(field));
+        float depthGlow = 0.45f + 0.55f * (1.0f - facing);
+        color += u.organismLight.rgb * (vein * 0.9f + aura * 0.2f) * depthGlow * structure.parameters.x;
+    }
+
     // Fog is applied by the caller (integrateAtmosphere).
     return color;
 }
@@ -120,7 +133,7 @@ fragment SceneFragmentOut auralis_sceneFragment(FullscreenVertexOut in [[stage_i
     int count = min(u.structureCount, kAuralisMaxStructures);
     for (int i = 0; i < count; ++i) {
         constant StructureData& s = structures[i];
-        float radius = auralis_structureBoundingRadius(s);
+        float radius = auralis_structureBoundingRadius(s, u);
         float2 bounds = intersectSphere(rayOrigin, rayDirection, s.centerScale.xyz, radius);
         // Skip structures the ray misses, or that lie behind the surface found so far.
         if (bounds.x >= bounds.y || bounds.y <= 0.0f || bounds.x >= hitDistance) { continue; }

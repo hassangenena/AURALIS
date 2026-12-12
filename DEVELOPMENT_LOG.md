@@ -843,3 +843,37 @@ First setting (50/50, 20 s): loud track deformation +0.41–0.46, quiet track +0
 - Part of the first live session ran with the desktop covered (renderer idle, behaviour frozen), as designed.
 - The mapping is still not exposed in settings (Phase 5).
 
+## 2026-12-12 — Milestone 5.1: settings, quality presets, faster and beat-level response, organism responses
+
+### Done
+- **Settings window** (menu → Settings…, ⌘,): quality preset, seven visual sliders, particles/glow/atmosphere toggles, audio on/off, audio sensitivity, reactivity, Restore Defaults. Persisted as `settings.v1` (tolerant decoding, clamped).
+- **Quality presets** Low / Medium / High (resolution 0.3 / 0.375 / 0.5, 40 / 56 / 72 steps, 12k / 24k / 40k particles, bloom σ 3.5 / 4 / 4.5, all 30 FPS), switched live.
+- **Menu:** Quality, Visual Intensity, Motion Intensity, Settings….
+- **Faster response:** shape, light, colour and camera route attack/release times 2–3× shorter; presence attack 2 → 1 s.
+- **Hit layer:** kick → deformation, expansion, exposure, bloom, camera push; snare → bloom, exposure, cooler colour. Kicks predicted from the beat grid while locked (BeatTracker restored from the 4.3 stash).
+- **Reactivity** setting (0–200%).
+- **Organism:** voice → stretch, inner light, growth; harmonic change → wrinkles, inner light, twist; tonality → wrinkles, twist; hi-hats → skin shiver; loudness relative to the passage → growth; kicks → inner light pulse; harmonic centre → inner light colour.
+
+### Tests: 154 of 154 pass (27 new)
+Presets (ordering, Medium = standard), settings round trip and tolerant loading, each control's effect, simulation speed/camera/sensitivity, active particle counts; every preset renders, extremes stay clean, systems off change the image, live quality switch. Kick detection (every 120 BPM kick within 0.12 s, no snare false positives), snares over a bass bed, no hits on steady sound; kick response shows on the arriving frame and settles within 0.5 s; reactivity scales hits and speed; hit signals not normalized; camera movement 0 stops the push. Chord changes (C ↔ F♯ major: change > 0.3 at the switch, < 0.1 steady, centres opposite), voice on a tone vs noise, hi-hat pulses, locked kicks shown 50–150 ms early with one pulse per kick, continuous bounded growth, inner colour, music driving each organism target, organism renders (extreme, squat, skin only).
+
+### Live check (Release, the owner's music)
+- Settings window, presets, sliders, toggles and persistence: "all works".
+- First response: "I want more responsiveness" → faster routes, hit layer, reactivity.
+- Hits by detection felt "slightly off time"; with kick prediction: "timing is good".
+- First organism version "feels cheap": the owner pointed at the skin effects (sine ripples and bands). Replaced by noise-based shiver and wrinkles: "its better now".
+- GPU time on Medium with music ~9.5–10 ms per frame (was 6–10 ms), 29.5 FPS.
+
+### Known issues
+- No separate material or lighting quality in the presets yet; a quality change respawns the particles; the Glow toggle does not remove the sky halo.
+- "Voice" cannot tell a singer from a lead synth or guitar.
+- Kick prediction needs a few seconds of steady kicks to lock; before that, and for irregular rhythms, hits come from detection and lag ~0.1 s. After a song stops the grid may show one more predicted kick.
+- `beatLead` (0.11 s) is tuned for built-in speakers; Bluetooth output adds ~0.15–0.25 s of latency, which would make hits early. Not tested.
+
+### Follow-up (5.1d): learned drum patterns
+- **Problem (live):** "the reactions to the kicks and drums where the organism zooms in is slightly late". The new beat log line showed the tracker locked at 79 BPM (confidence 1.0) on the owner's song, but kicks predicted vs detected grew at about the same rate: half the kicks were syncopated, and no snares were predicted, so those hits were ~0.1 s late.
+- **Fix:** `HitPattern` learns each drum's slots among the 16 sixteenths of a four-beat cycle and predicts the reliable ones `beatLead` early; no predictions in silence. Diagnostics: beat tempo, confidence, lock and predicted/detected kick and snare counts in `AudioFeatures` and the 2 s Audio log line.
+- **Tests: 156 of 156 pass (2 new).** A 90 BPM groove with an off-beat kick and backbeat snares: after learning, >90% of kicks and of snares shown 40–160 ms early, one pulse per kick; a slot that stops hitting stops being predicted.
+- **Live:** on a second song (165 BPM) 104 snares predicted vs ~50 detected (mostly before lock and during one brief loss of lock at a section change); kicks were rare in that passage. The owner: "On time now".
+- **Known:** the first 10–15 s of a song, swung or triplet drums, and hits outside the pattern are still detected (~0.1 s late). The snare detector (mid + high-mid bands) also catches other mid-range onsets, which the pattern then learns.
+

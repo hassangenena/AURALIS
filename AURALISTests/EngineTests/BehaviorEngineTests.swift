@@ -41,6 +41,8 @@ struct BehaviorEngineTests {
         let output = Self.run(&engine, Self.music, seconds: 30)
         #expect(output.presence > 0.99)
         for target in VisualTarget.allCases {
+            // Only hits move the camera punch (ReactivityTests); steady music has none.
+            if target == .cameraPunch { #expect(output[target] == 0); continue }
             // Colour temperature is bipolar: bright spectrum cools, bass warms.
             if target.isAdditive { #expect(output[target] != 0, "\(target)") }
             else { #expect(output[target] > 0, "\(target)") }

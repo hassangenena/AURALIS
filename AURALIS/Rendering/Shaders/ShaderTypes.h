@@ -84,6 +84,11 @@ typedef struct {
     float warpAmount;
     /// Lighting rig and palette for this frame.
     SceneLighting lighting;
+    /// Music-driven organism changes (5.1c, OrganismState): x = twist,
+    /// y = stretch, z = ripple, w = ridges (amounts, about 0…1).
+    simd_float4 organismShape;
+    /// rgb = inner-light colour × strength (linear, 0 = off), w = unused.
+    simd_float4 organismLight;
 } FrameUniforms;
 
 /// Upper bound on simultaneously drawn structures (WorldGenerator slots).

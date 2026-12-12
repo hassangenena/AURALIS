@@ -1,7 +1,8 @@
 import SwiftUI
 
-/// Phase 1 menu: enable/disable, pause/resume, live status and performance, quit.
-/// Settings, quality presets, audio and display selection arrive in later phases.
+/// Menu bar menu: status, environment and animation, quality and intensity
+/// (5.1), audio, settings, quit. Display selection and performance mode
+/// arrive in 5.2 and 5.3.
 struct MenuBarContent: View {
     let appState: AppState
     @Environment(\.openWindow) private var openWindow
@@ -28,6 +29,19 @@ struct MenuBarContent: View {
 
         Divider()
 
+        Picker("Quality", selection: Binding(get: { appState.settings.quality },
+                                             set: { q in appState.updateSettings { $0.quality = q } })) {
+            ForEach(QualityPreset.allCases) { Text($0.title).tag($0) }
+        }
+        Picker("Visual Intensity", selection: level(\.overallIntensity)) {
+            ForEach(Self.levels, id: \.self) { Text(Self.levelTitle($0)).tag($0) }
+        }
+        Picker("Motion Intensity", selection: level(\.movementSpeed)) {
+            ForEach(Self.levels, id: \.self) { Text(Self.levelTitle($0)).tag($0) }
+        }
+
+        Divider()
+
         Toggle("Audio Analysis", isOn: Binding(get: { appState.isAudioEnabled },
                                                set: { appState.setAudioEnabled($0) }))
         Button("Audio Debug…") {
@@ -49,10 +63,33 @@ struct MenuBarContent: View {
 
         Divider()
 
+        Button("Settings…") {
+            openWindow(id: SettingsView.windowID)
+            NSApplication.shared.activate()
+        }
+        .keyboardShortcut(",")
+
         Button("Quit AURALIS") {
             NSApplication.shared.terminate(nil)
         }
         .keyboardShortcut("q")
+    }
+
+    /// Steps offered in the menu; Settings has continuous sliders. A value
+    /// set there that is not a step shows as "Custom".
+    static let levels: [Double] = [0.5, 0.75, 1, 1.25, 1.5]
+
+    static func levelTitle(_ value: Double) -> String {
+        value == 1 ? "Normal (100%)" : String(format: "%.0f%%", value * 100)
+    }
+
+    private func level(_ path: WritableKeyPath<VisualSettings, Double>) -> Binding<Double> {
+        Binding(get: {
+            let value = appState.settings.visual[keyPath: path]
+            return Self.levels.min { abs($0 - value) < abs($1 - value) } ?? 1
+        }, set: { value in
+            appState.updateSettings { $0.visual[keyPath: path] = value }
+        })
     }
 
     private var audioLine: String {

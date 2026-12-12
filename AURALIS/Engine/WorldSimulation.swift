@@ -30,6 +30,15 @@ final class WorldSimulation {
     var audioFeed: (@MainActor () -> AudioFeatures?)?
     /// What the BehaviorEngine produced on the latest step (diagnostics).
     var behaviorOutput: BehaviorOutput { behavior.output }
+    /// The user's visual controls (5.1), applied after audio.
+    private(set) var visualSettings = VisualSettings.standard
+
+    func setVisualSettings(_ settings: VisualSettings) {
+        visualSettings = settings.clamped()
+        behavior.setSensitivity(visualSettings.effectiveAudioSensitivity)
+        behavior.setReactivity(Float(visualSettings.reactivity))
+    }
+
     /// Longest wall-clock gap the BehaviorEngine treats as continuous.
     static let maximumBehaviorStep: Double = 0.25
 
@@ -62,9 +71,12 @@ final class WorldSimulation {
         if wallDelta > 0 {
             behavior.update(features: audioFeed?(), dt: min(wallDelta, Self.maximumBehaviorStep))
         }
-        let output = behavior.output
+        var output = behavior.output
+        // The camera-movement control also scales the music's camera moves.
+        output[.cameraFloat] *= Float(visualSettings.cameraMovement)
+        output[.cameraPunch] *= Float(visualSettings.cameraMovement)
         state.evolutionSpeed = autonomous.evolutionSpeed * (1 + output[.evolutionSpeed])
-        let step = min(wallDelta, Self.maximumStep) * Double(state.evolutionSpeed)
+        let step = min(wallDelta, Self.maximumStep) * Double(state.evolutionSpeed) * visualSettings.movementSpeed
 
         state.worldTime += step
         state.deltaTime = step
@@ -73,7 +85,7 @@ final class WorldSimulation {
         // makes the surface or the camera jump. Without audio they advance
         // exactly with world time.
         state.surfaceTime += step * output.rate(.surfaceMotion)
-        state.cameraTime += step * output.rate(.cameraMotion)
+        state.cameraTime += step * output.rate(.cameraMotion) * visualSettings.cameraMovement
         // Ease the framing toward the layout's subject position (~4 s time
         // constant, in wall-clock terms of the step).
         let blend = Float(1 - exp(-step / Self.framingTimeConstant))
@@ -83,6 +95,7 @@ final class WorldSimulation {
         state.lighting = lightingCycle.lighting(at: state.worldTime)
         // Audio bends the values the world chose this step.
         output.apply(base: autonomous, to: &state)
+        visualSettings.apply(to: &state)
         return state
     }
 

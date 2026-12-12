@@ -104,6 +104,83 @@ struct TransientDetector: Sendable {
     mutating func reset() { pulse = 0; sinceLast = .infinity; wasAbove = false }
 }
 
+/// Detects hits in one band (5.1b): a hit is the band's level jumping
+/// above its own recent baseline (`baselineTime`). Band levels are in
+/// normalized decibels, so the jump does not depend on how loud the track
+/// is. A hit sets the pulse to its strength, which follows the rise to its
+/// peak and then decays (`decay`, ~0.12 s); a new hit needs the rise to settle first
+/// and at least `refractory` seconds, so a held note or a bass line does
+/// not keep the pulse up.
+struct BandPulse: Sendable {
+    /// Rise (normalized units, 60 dB = 1) below which nothing counts, and
+    /// the rise above it that reads as a full-strength hit.
+    var floor: Float = 0.03
+    var scale: Float = 0.12
+    var threshold: Float = 0.3
+    var refractory: Double = 0.12
+    var decay: Double = 0.12
+    private var baseline: ExponentialSmoother
+    private(set) var pulse: Float = 0
+    private var sinceLast: Double = .infinity
+    /// Strength of a hit detected on the latest update (shown or consumed),
+    /// nil if none: the pattern predictor learns from every detection.
+    private(set) var lastDetection: Float?
+    /// On a hit: true until the rise settles below the threshold.
+    private var rising = false
+    /// Still climbing to the hit's peak (follows it only upward, so a level
+    /// that steps up and stays does not hold the pulse).
+    private var climbing = false
+    private var lastStrength: Float = 0
+
+    /// Starts the refractory time (used by `trigger`).
+    mutating func sinceLastHitReset() { sinceLast = 0; rising = false; climbing = false }
+
+    init(baselineTime: Double = 0.25) {
+        baseline = ExponentialSmoother(timeConstant: baselineTime)
+    }
+
+    /// Returns true when a new hit fired this update.
+    @discardableResult
+    mutating func update(level: Float, dt: Double, allowHits: Bool = true) -> Bool {
+        lastDetection = nil
+        guard dt > 0, level.isFinite else { return false }
+        sinceLast += dt
+        if decay > 0 { pulse *= Float(exp(-dt / decay)) }
+        let rise = level - baseline.value
+        baseline.update(level, dt: dt)
+        let strength = min(max((rise - floor) / scale, 0), 1)
+        defer { lastStrength = strength }
+        if rising {
+            // Still on the same hit: follow it to its peak, then let it decay.
+            if climbing && strength > lastStrength { pulse = max(pulse, strength) } else { climbing = false }
+            if strength < threshold { rising = false }
+            return false
+        }
+        guard strength >= threshold, sinceLast >= refractory else { return false }
+        lastDetection = strength
+        guard allowHits else {
+            // A hit already shown another way (a predicted beat): consume it
+            // without a pulse, so its tail cannot fire later.
+            rising = true
+            climbing = false
+            return false
+        }
+        pulse = max(pulse, strength)
+        sinceLast = 0
+        rising = true
+        climbing = true
+        return true
+    }
+}
+
+extension BandPulse {
+    /// Fires a hit now (a predicted beat), regardless of the level.
+    mutating func trigger(strength: Float) {
+        pulse = max(pulse, min(max(strength, 0), 1))
+        sinceLastHitReset()
+    }
+}
+
 /// The default smoothing applied to analyzer frames: each feature gets an
 /// envelope suited to how fast it is allowed to move, and onsets become
 /// transient pulses. Phase 4's BehaviorEngine adds per-parameter response
@@ -119,6 +196,33 @@ struct AudioSmoothing: Sendable {
     var variation = ExponentialSmoother(timeConstant: 0.8)
     var dynamicRange = ExponentialSmoother(timeConstant: 1.0)
     var transients = TransientDetector()
+    /// Kick (sub-bass and bass) and snare (mid and high-mid) hits (5.1b).
+    var kickPulse = BandPulse()
+    var snarePulse = BandPulse()
+    /// Hi-hats (high band): short, so a quicker decay (5.1c).
+    var hatPulse: BandPulse = {
+        var pulse = BandPulse(baselineTime: 0.15)
+        pulse.decay = 0.08
+        pulse.refractory = 0.06
+        return pulse
+    }()
+    var voice = EnvelopeFollower(attack: 0.15, release: 0.6)
+    var tonalX = ExponentialSmoother(timeConstant: 0.4)
+    var tonalY = ExponentialSmoother(timeConstant: 0.4)
+    var harmonicChange = EnvelopeFollower(attack: 0.03, release: 0.5)
+    /// Tempo and beat grid (5.1c): while it is locked, kicks are shown at
+    /// the predicted beat, `beatLead` seconds early, which covers the delay
+    /// from capture to screen (restored from 4.3, where predicted kicks were
+    /// the ones that felt on time).
+    var beats = BeatTracker()
+    var beatLead = 0.11
+    /// Learned kick and snare patterns on the beat grid (5.1d).
+    var kickPattern = HitPattern.kicks
+    var snarePattern = HitPattern()
+    private var predictedKicks = 0
+    private var detectedKicks = 0
+    private var predictedSnares = 0
+    private var detectedSnares = 0
 
     private(set) var smoothed = AudioFeatures.silent
 
@@ -146,9 +250,57 @@ struct AudioSmoothing: Sendable {
         out.dynamicRange = dynamicRange.update(raw.dynamicRange, dt: dt)
         transients.update(onsetStrength: raw.onsetStrength, dt: dt)
         out.transient = transients.pulse
+        // Raw (unsmoothed) band levels: the smoothing above would blunt the
+        // attack the detectors look for.
+        // Kicks and snares: while the beat grid is locked, slots of the bar
+        // that reliably hold a hit are shown `beatLead` early (HitPattern);
+        // a detected hit in a slot already shown is consumed. Everything
+        // else is shown when detected.
+        _ = beats.process(raw)
+        // No predictions into silence (a song that has stopped).
+        let grid = raw.isSilent ? nil : beats.grid
+        let (kicksShown, kicksPredicted) = Self.drum(&kickPulse, &kickPattern, grid: grid, time: raw.time, dt: dt,
+                                                     level: (raw.bands.subBass + raw.bands.bass) / 2, lead: beatLead)
+        let (snaresShown, snaresPredicted) = Self.drum(&snarePulse, &snarePattern, grid: grid, time: raw.time, dt: dt,
+                                                       level: (raw.bands.mid + raw.bands.highMid) / 2, lead: beatLead)
+        if kicksShown { detectedKicks += 1 }
+        if kicksPredicted { predictedKicks += 1 }
+        if snaresShown { detectedSnares += 1 }
+        if snaresPredicted { predictedSnares += 1 }
+        out.beatBPM = Float(beats.bpm ?? 0)
+        out.beatConfidence = beats.confidence
+        out.beatLocked = beats.isLocked
+        out.predictedKicks = predictedKicks
+        out.detectedKicks = detectedKicks
+        out.predictedSnares = predictedSnares
+        out.detectedSnares = detectedSnares
+        hatPulse.update(level: raw.bands.high, dt: dt)
+        out.kick = kickPulse.pulse
+        out.snare = snarePulse.pulse
+        out.hat = hatPulse.pulse
+        out.voice = voice.update(raw.isSilent ? 0 : raw.voice, dt: dt)
+        if !raw.isSilent {
+            tonalX.update(raw.tonalVector.x, dt: dt)
+            tonalY.update(raw.tonalVector.y, dt: dt)
+        }
+        out.tonalVector = SIMD2(tonalX.value, tonalY.value)
+        out.harmonicChange = harmonicChange.update(raw.isSilent ? 0 : raw.harmonicChange, dt: dt)
         smoothed = out
         return out
     }
 
     mutating func reset() { self = AudioSmoothing() }
+
+    /// One drum for one frame: learn, predict, detect. Returns whether a
+    /// detected hit was shown and whether a predicted one was.
+    private static func drum(_ pulse: inout BandPulse, _ pattern: inout HitPattern, grid: BeatGrid?,
+                             time: Double, dt: Double, level: Float, lead: Double) -> (shown: Bool, predicted: Bool) {
+        let predicted = grid.flatMap { pattern.advance(now: time, grid: $0, lead: lead) }
+        let shown = pulse.update(level: level, dt: dt, allowHits: !pattern.covers(time, grid: grid))
+        if let grid, let strength = pulse.lastDetection {
+            pattern.record(hitAt: time, strength: strength, grid: grid)
+        }
+        if let predicted { pulse.trigger(strength: predicted) }
+        return (shown, predicted != nil)
+    }
 }

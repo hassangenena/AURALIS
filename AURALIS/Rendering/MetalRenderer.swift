@@ -9,8 +9,11 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
     let context: RenderContext
     let simulation: WorldSimulation
     let performance: PerformanceMonitor
-    private let frameRenderer: FrameRenderer
-    let quality: RenderQuality
+    private var frameRenderer: FrameRenderer
+    private(set) var quality: RenderQuality
+    /// Views made by this renderer, so a quality change reaches them.
+    private var views: [WeakView] = []
+    private struct WeakView { weak var view: AuralisMetalView? }
 
     private static let logger = Logger(subsystem: "local.auralis.AURALIS", category: "Rendering")
 
@@ -33,7 +36,24 @@ final class MetalRenderer: NSObject, MTKViewDelegate {
         view.clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 1)
         view.renderScale = quality.renderScale
         view.delegate = self
+        views.removeAll { $0.view == nil }
+        views.append(WeakView(view: view))
         return view
+    }
+
+    /// Switches quality live (5.1). Builds new GPU resources first, so a
+    /// failure leaves the current quality running. Particles respawn.
+    func setQuality(_ newQuality: RenderQuality) throws {
+        guard newQuality != quality else { return }
+        let replacement = try FrameRenderer(context: context, quality: newQuality)
+        frameRenderer = replacement
+        quality = newQuality
+        for case let view? in views.map(\.view) {
+            view.preferredFramesPerSecond = newQuality.framesPerSecond
+            view.renderScale = newQuality.renderScale
+        }
+        performance.reset()
+        Self.logger.info("Quality → scale \(newQuality.renderScale), \(newQuality.maxRaymarchSteps) steps, \(newQuality.particleCount) particles")
     }
 
     // MARK: MTKViewDelegate

@@ -88,7 +88,7 @@ kernel void auralis_particleUpdate(device Particle* particles [[buffer(0)]],
     int count = min(u.structureCount, kAuralisMaxStructures);
     for (int i = 0; i < count; ++i) {
         constant StructureData& s = structures[i];
-        float reach = auralis_structureBoundingRadius(s) + kInfluence;
+        float reach = auralis_structureBoundingRadius(s, u) + kInfluence;
         if (length_squared(position - s.centerScale.xyz) > reach * reach) { continue; }
         float structureDistance = auralis_structureDistance(position, s, u, warpField, detailField);
         distance = min(distance, structureDistance);
