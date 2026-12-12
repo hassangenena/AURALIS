@@ -249,23 +249,16 @@ struct MappingConfiguration: Codable, Equatable, Sendable {
         // A bright spectrum lifts the light a touch.
         MappingRoute(source: .brightness, target: .exposure,
                      curve: ResponseCurve(lower: 0.3, upper: 0.8, gamma: 1.0), amount: 0.108, attack: 0.6, release: 1.5),
-        // Hit layer (5.1b): each kick swells the forms, flashes the light and
-        // pushes the camera in; each snare flashes the glow and cools the
-        // colour for a moment. Instant attack; the detector's decay is the fall (the short release
-        // only smooths 30 fps frames, so hits at 120 BPM stay separate).
-        // The kick's "zoom" (camera push, swell, bulge) is kept very subtle
-        // at the owner's request (5.2 feedback): 10% of the 5.1 amounts,
-        // eased in over a frame and out over ~0.15 s.
-        MappingRoute(source: .kick, target: .deformation,
-                     curve: .linear, amount: 0.055, attack: 0.03, release: 0.15),
-        MappingRoute(source: .kick, target: .expansion,
-                     curve: .linear, amount: 0.005, attack: 0.03, release: 0.15),
+        // Hit layer (5.1b): each kick flashes the light; each snare flashes
+        // the glow and cools the colour for a moment. Instant attack; the
+        // detector's decay is the fall (the short release only smooths 30 fps
+        // frames, so hits at 120 BPM stay separate).
+        // The kick's "zoom" (camera push, swell, bulge) was removed at the
+        // owner's request (TD-024); `.cameraPunch` has no route and stays 0.
         MappingRoute(source: .kick, target: .exposure,
                      curve: .linear, amount: 0.22, attack: 0, release: 0.06),
         MappingRoute(source: .kick, target: .bloom,
                      curve: .linear, amount: 0.5, attack: 0, release: 0.06),
-        MappingRoute(source: .kick, target: .cameraPunch,
-                     curve: .linear, amount: 0.1, attack: 0.03, release: 0.15),
         MappingRoute(source: .snare, target: .bloom,
                      curve: .linear, amount: 0.35, attack: 0, release: 0.06),
         MappingRoute(source: .snare, target: .exposure,

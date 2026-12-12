@@ -11,6 +11,8 @@ struct AppSettings: Codable, Equatable, Sendable {
     /// Displays the environment is turned off on (5.2), by `DisplayInfo.id`.
     /// Stored as exclusions so a newly connected display shows it by default.
     var disabledDisplays: Set<String> = []
+    /// When to save power (5.3).
+    var performanceMode: PerformanceMode = .automatic
 
     static let standard = AppSettings()
     nonisolated static let defaultsKey = "settings.v1"
@@ -23,6 +25,7 @@ struct AppSettings: Codable, Equatable, Sendable {
         quality = try container.decodeIfPresent(QualityPreset.self, forKey: .quality) ?? .medium
         visual = try container.decodeIfPresent(VisualSettings.self, forKey: .visual) ?? .standard
         disabledDisplays = try container.decodeIfPresent(Set<String>.self, forKey: .disabledDisplays) ?? []
+        performanceMode = try container.decodeIfPresent(PerformanceMode.self, forKey: .performanceMode) ?? .automatic
     }
 
     /// Loads the stored settings. Unreadable data is logged and replaced

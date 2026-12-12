@@ -1,3 +1,4 @@
+import AppKit
 import Foundation
 import Observation
 import OSLog
@@ -42,12 +43,20 @@ final class AppState {
     /// Connected displays (5.2), the main one first; refreshed when the
     /// display arrangement changes.
     private(set) var displays: [DisplayInfo] = []
+    /// Battery, Low Power Mode and thermal state (5.3).
+    private(set) var power = PowerState()
+    /// Whether the performance mode is saving power right now.
+    var isPowerSaving: Bool { settings.performanceMode.isSaving(power) }
+    /// The preset actually rendered: Low while saving power, else the user's.
+    var effectiveQuality: QualityPreset { isPowerSaving ? .low : settings.quality }
 
     @ObservationIgnored private var desktopManager: DesktopManager?
     @ObservationIgnored private var simulation: WorldSimulation?
     @ObservationIgnored private var renderer: MetalRenderer?
     @ObservationIgnored private var performanceMonitor: PerformanceMonitor?
     @ObservationIgnored private var statsTimer: Timer?
+    @ObservationIgnored private var powerMonitor: PowerMonitor?
+    @ObservationIgnored private var sleepObservers: [NSObjectProtocol] = []
     @ObservationIgnored private let logger = Logger(subsystem: "local.auralis.AURALIS", category: "App")
     @ObservationIgnored private let performanceLogger = Logger(subsystem: "local.auralis.AURALIS", category: "Performance")
     @ObservationIgnored private var statsTicks = 0
@@ -77,8 +86,16 @@ final class AppState {
                 return snapshot.smoothed
             }
             simulation.setVisualSettings(settings.visual)
+            let powerMonitor = PowerMonitor()
+            power = powerMonitor.state
+            powerMonitor.onChange = { [weak self] state in self?.powerChanged(state) }
+            self.powerMonitor = powerMonitor
             let renderer = try MetalRenderer(context: context, simulation: simulation, performance: monitor,
-                                             quality: settings.quality.quality)
+                                             quality: effectiveQuality.quality)
+            if isPowerSaving {
+                logger.info("Starting in power saving (\(self.power.savingReason ?? "always on", privacy: .public))")
+            }
+            observeSystemSleep()
             self.simulation = simulation
             self.renderer = renderer
             let manager = DesktopManager(renderer: renderer, disabledDisplays: settings.disabledDisplays)
@@ -97,6 +114,9 @@ final class AppState {
     }
 
     func shutDown() {
+        powerMonitor?.stop()
+        for observer in sleepObservers { NSWorkspace.shared.notificationCenter.removeObserver(observer) }
+        sleepObservers.removeAll()
         statsTimer?.invalidate()
         statsTimer = nil
         audioTimer?.invalidate()
@@ -126,12 +146,14 @@ final class AppState {
         change(&next)
         next.visual = next.visual.clamped()
         guard next != settings else { return }
-        if next.quality != settings.quality, let renderer {
+        let nextQuality = next.performanceMode.isSaving(power) ? QualityPreset.low : next.quality
+        if nextQuality != effectiveQuality, let renderer {
             do {
-                try renderer.setQuality(next.quality.quality)
+                try renderer.setQuality(nextQuality.quality)
             } catch {
-                logger.error("Quality change failed, keeping \(self.settings.quality.rawValue, privacy: .public): \(String(describing: error), privacy: .public)")
+                logger.error("Quality change failed, keeping \(self.effectiveQuality.rawValue, privacy: .public): \(String(describing: error), privacy: .public)")
                 next.quality = settings.quality
+                next.performanceMode = settings.performanceMode
             }
         }
         if next.visual != settings.visual { simulation?.setVisualSettings(next.visual) }
@@ -143,6 +165,51 @@ final class AppState {
     }
 
     func resetSettings() { updateSettings { $0 = .standard } }
+
+    // MARK: Power and sleep (5.3)
+
+    private func powerChanged(_ state: PowerState) {
+        let wasQuality = effectiveQuality
+        power = state
+        guard effectiveQuality != wasQuality, let renderer else { return }
+        do {
+            try renderer.setQuality(effectiveQuality.quality)
+            logger.info("Power saving \(self.isPowerSaving ? "on" : "off", privacy: .public) (\(state.savingReason ?? "power restored", privacy: .public)): quality \(self.effectiveQuality.rawValue, privacy: .public)")
+        } catch {
+            logger.error("Power-saving quality change failed: \(String(describing: error), privacy: .public)")
+        }
+    }
+
+    /// System sleep: audio capture stops before sleep and starts again after
+    /// wake (the audio devices are rebuilt across sleep). Rendering pauses
+    /// through `DesktopManager`.
+    private func observeSystemSleep() {
+        let center = NSWorkspace.shared.notificationCenter
+        sleepObservers.append(center.addObserver(forName: NSWorkspace.willSleepNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.logger.info("System going to sleep")
+                if self.isAudioEnabled { self.stopAudio() }
+            }
+        })
+        sleepObservers.append(center.addObserver(forName: NSWorkspace.didWakeNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.logger.info("System woke")
+                self.powerMonitor?.refresh()
+                guard self.isAudioEnabled else { return }
+                // Give Core Audio a moment to bring the devices back.
+                Timer.scheduledTimer(withTimeInterval: 2, repeats: false) { [weak self] _ in
+                    MainActor.assumeIsolated {
+                        guard let self, self.isAudioEnabled, self.audioTimer == nil else { return }
+                        self.startAudio()
+                    }
+                }
+            }
+        })
+    }
+
+    func setPerformanceMode(_ mode: PerformanceMode) { updateSettings { $0.performanceMode = mode } }
 
     /// Whether the environment shows on a display (5.2).
     func isDisplayEnabled(_ id: String) -> Bool { !settings.disabledDisplays.contains(id) }

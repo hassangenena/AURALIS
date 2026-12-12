@@ -44,6 +44,7 @@ final class DesktopManager {
     private(set) var isShown = false
     private(set) var isUserPaused = false
     private var areScreensAsleep = false
+    private var isSystemAsleep = false
 
     /// Called whenever the effective rendering state flips.
     var onRenderingActiveChanged: ((Bool) -> Void)?
@@ -175,7 +176,7 @@ final class DesktopManager {
     // MARK: Rendering activity
 
     private func updateRenderingActivity() {
-        let running = isShown && !isUserPaused && !areScreensAsleep
+        let running = isShown && !isUserPaused && !areScreensAsleep && !isSystemAsleep
         let active = running && entries.values.contains { $0.isVisible }
         if active && !isRenderingActive {
             // Do not count paused/asleep time as world time.
@@ -186,7 +187,7 @@ final class DesktopManager {
         if active != isRenderingActive {
             isRenderingActive = active
             let visible = entries.values.filter(\.isVisible).count
-            logger.info("Rendering \(active ? "active" : "idle", privacy: .public) (shown=\(self.isShown), paused=\(self.isUserPaused), asleep=\(self.areScreensAsleep), visible windows=\(visible) of \(self.entries.count))")
+            logger.info("Rendering \(active ? "active" : "idle", privacy: .public) (shown=\(self.isShown), paused=\(self.isUserPaused), asleep=\(self.areScreensAsleep || self.isSystemAsleep), visible windows=\(visible) of \(self.entries.count))")
             onRenderingActiveChanged?(active)
         }
     }
@@ -209,6 +210,37 @@ final class DesktopManager {
                 self?.updateRenderingActivity()
             }
         })
+        // System sleep (5.3): stop drawing before sleep; after wake the
+        // display arrangement may have changed (lid closed, display
+        // unplugged while asleep), so the windows are reconciled.
+        observers.append(workspaceCenter.addObserver(forName: NSWorkspace.willSleepNotification,
+                                                     object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.isSystemAsleep = true
+                self?.updateRenderingActivity()
+            }
+        })
+        observers.append(workspaceCenter.addObserver(forName: NSWorkspace.didWakeNotification,
+                                                     object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.isSystemAsleep = false
+                self.logger.info("System woke: \(NSScreen.screens.count) display(s)")
+                if self.isShown { self.reconcileWindows() }
+                self.refreshVisibility()
+            }
+        })
+        // Spaces (5.3): the windows join every Space; re-read their
+        // occlusion after a switch in case a full-screen Space covers them.
+        observers.append(workspaceCenter.addObserver(forName: NSWorkspace.activeSpaceDidChangeNotification,
+                                                     object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.refreshVisibility()
+                let visible = self.entries.values.filter(\.isVisible).count
+                self.logger.info("Space changed: \(visible) of \(self.entries.count) window(s) visible")
+            }
+        })
         observers.append(workspaceCenter.addObserver(forName: NSWorkspace.screensDidWakeNotification,
                                                      object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
@@ -216,6 +248,12 @@ final class DesktopManager {
                 self?.updateRenderingActivity()
             }
         })
+    }
+
+    /// Re-reads every window's occlusion state.
+    private func refreshVisibility() {
+        for entry in entries.values { entry.isVisible = entry.window.occlusionState.contains(.visible) }
+        updateRenderingActivity()
     }
 
     /// Notified for any display change; also lets the app refresh its list.

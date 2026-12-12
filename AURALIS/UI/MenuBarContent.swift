@@ -39,6 +39,13 @@ struct MenuBarContent: View {
         Picker("Motion Intensity", selection: level(\.movementSpeed)) {
             ForEach(Self.levels, id: \.self) { Text(Self.levelTitle($0)).tag($0) }
         }
+        Picker("Performance Mode", selection: Binding(get: { appState.settings.performanceMode },
+                                                      set: { appState.setPerformanceMode($0) })) {
+            ForEach(PerformanceMode.allCases) { Text($0.title).tag($0) }
+        }
+        if appState.isPowerSaving {
+            Text("Saving power (\(appState.power.savingReason ?? "always on")): Low quality")
+        }
         // Display selection (5.2): one checkable item per connected display.
         Menu("Displays") {
             ForEach(appState.displays) { display in

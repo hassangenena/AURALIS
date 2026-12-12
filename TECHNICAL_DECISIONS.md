@@ -264,3 +264,5 @@ A ray that runs out of steps while within 0.02 of the surface counts as a hit. P
 
 **Decision (2026-12-12, 5.2 feedback):** the kick's camera push, swell and bulge are 10% of the 5.1 amounts (eased in over a frame, out over ~0.15 s), and a hit counts as a kick only if, on its frame, the low bands rise more than the mid bands and the sub-bass rises at least half as much as the bass band. The owner wanted the zoom "with the kick only" and "very subtle"; the sub-bass test excludes toms and snare bodies (which reach the 60–250 Hz band but not 20–60 Hz). Out of digital silence any attack leaks into every band, so the test assumes a music bed (as real music has). A kick on the same instant as a snare reads as a snare. The owner tried 30% ("make it 10%") and then found 10% right.
 
+**Update (2026-12-12):** the owner then asked to remove the zoom entirely. The kick's camera-push, swell and bulge routes are gone; kicks only flash light and glow. The kick-only detection stays (it still decides which hits flash and what the kick pattern learns). The `.cameraPunch` target and `CameraPunch` plumbing remain, with no route, so the output is always 0.
+

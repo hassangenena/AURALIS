@@ -50,23 +50,18 @@ struct MultiDisplayTests {
         #expect(simd_distance(same.camera.target, main.camera.target) < 1e-4)
     }
 
-    @Test func theCameraPushReachesEveryView() {
+    @Test func kicksDoNotMoveAnyViewsCamera() {
         let simulation = WorldSimulation(seed: 7)
         var music = BehaviorEngineTests.music
         music.kick = 1
         simulation.audioFeed = { music }
         var time = 0.0
         for _ in 0..<60 { simulation.advance(to: time); time += 1.0 / 30 }
-        #expect(simulation.state.cameraPunch > 0.05)
-        // A view composed like the main one gets exactly the main camera,
-        // which carries the push (applied by BehaviorOutput.apply).
+        // The kick zoom was removed (TD-024): no push on any view.
+        #expect(simulation.state.cameraPunch == 0)
         let main = simulation.state
         let same = simulation.state(for: ViewComposition(layout: main.composition)).camera
         #expect(simd_distance(same.position, main.camera.position) < 1e-4)
-        // And the push moves each view's camera toward its own target.
-        let side = simulation.state(for: ViewComposition(layout: Self.wideWithDock)).camera
-        let offset = CameraPunch.offset(amount: simulation.state.cameraPunch, camera: side)
-        #expect(simd_length(offset) > 0)
     }
 
     @Test func framesOfDifferentSizesKeepTheirOwnTargets() throws {

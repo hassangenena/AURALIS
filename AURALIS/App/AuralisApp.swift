@@ -7,7 +7,7 @@ struct AuralisApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
 
     var body: some Scene {
-        MenuBarExtra("AURALIS", systemImage: "circle.hexagongrid") {
+        MenuBarExtra("AURALIS", image: "MenuBarIcon") {
             MenuBarContent(appState: appDelegate.appState)
         }
         .menuBarExtraStyle(.menu)

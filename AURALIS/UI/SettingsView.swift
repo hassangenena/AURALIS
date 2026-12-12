@@ -16,6 +16,14 @@ struct SettingsView: View {
                 .pickerStyle(.segmented)
                 Text(appState.settings.quality.summary)
                     .font(.callout).foregroundStyle(.secondary)
+                Picker("Performance mode", selection: Binding(get: { appState.settings.performanceMode },
+                                                              set: { appState.setPerformanceMode($0) })) {
+                    ForEach(PerformanceMode.allCases) { Text($0.title).tag($0) }
+                }
+                Text(appState.isPowerSaving
+                     ? "Saving power (\(appState.power.savingReason ?? "always on")): rendering at Low quality."
+                     : "Automatic saves power on battery, in Low Power Mode and when the Mac is hot.")
+                    .font(.callout).foregroundStyle(.secondary)
                 if appState.status == .running {
                     let p = appState.performance
                     Text(String(format: "Now: %.0f FPS · GPU %.1f ms per frame · %d × %d px",

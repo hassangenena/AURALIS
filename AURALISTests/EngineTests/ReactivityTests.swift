@@ -98,24 +98,24 @@ struct ReactivityTests {
         return trace
     }
 
-    @Test func aKickPunchesTheCameraAndLightThenSettles() {
+    @Test func aKickFlashesTheLightWithoutZoomingThenSettles() {
         let trace = Self.kickResponse(reactivity: 1)
         let baselineExposure = trace[0].exposure
-        #expect(trace[0].punch < 0.02)
+        // No zoom at all (removed at the owner's request, TD-024).
+        #expect(trace.allSatisfy { $0.punch == 0 })
         // The hit shows on the very frame it arrives.
-        // Very subtle since the 5.2 feedback: at most 10% of the push, eased in.
-        #expect(trace[1].punch > 0.03 && trace[1].punch <= 0.1, "punch \(trace[1].punch)")
         #expect(trace[1].exposure > baselineExposure + 0.08, "\(trace.prefix(16).map { $0.exposure })")
         // Gone within half a second.
-        #expect(trace[15].punch < 0.05, "\(trace.prefix(16).map { $0.punch })")
         #expect(abs(trace[15].exposure - baselineExposure) < 0.03)
     }
 
     @Test func reactivityScalesHitsAndSpeed() {
         let none = Self.kickResponse(reactivity: 0)
         let strong = Self.kickResponse(reactivity: 2)
-        #expect(none.allSatisfy { $0.punch == 0 })
-        #expect(strong[1].punch > Self.kickResponse(reactivity: 1)[1].punch)
+        let normal = Self.kickResponse(reactivity: 1)
+        func flash(_ trace: [(punch: Float, exposure: Float)]) -> Float { trace[1].exposure - trace[0].exposure }
+        #expect(abs(flash(none)) < 0.01)
+        #expect(flash(strong) > flash(normal))
 
         // Continuous routes: 2^(1 − r) time scale.
         #expect(BehaviorEngine.timeScale(reactivity: 1) == 1)
@@ -141,7 +141,11 @@ struct ReactivityTests {
         music.kick = 0
         music.snare = 0
         for _ in 0..<(20 * 30) { engine.update(features: music, dt: Self.dt) }
-        #expect(engine.output[.cameraPunch] == 0)
+        let quiet = engine.output[.exposure]
+        // A tiny hit must stay tiny (an adapted near-zero mean would blow it up).
+        music.kick = 0.001
+        engine.update(features: music, dt: Self.dt)
+        #expect(abs(engine.output[.exposure] - quiet) < 0.002)
     }
 
     @Test func reactivityIsStoredClampedAndDefaultsForOldSettings() throws {

@@ -894,3 +894,15 @@ View framing starts on its layout and eases with a 4 s constant; views share wor
 - Multiple displays unverified on hardware (window placement, framing per screen, hot-plug, GPU cost with two displays).
 - A kick on the same instant as a snare does not zoom.
 
+## 2026-12-12 — App icon, menu bar mark, install into Applications
+
+- Owner chose a "glowing organism" icon, a matching menu bar mark and an Applications + Spotlight shortcut.
+- `Tools/make_icon.py` draws the icon procedurally: a lobed dome with smooth-noise relief (a first version used sine ripples, which looked like the skin the owner had called cheap, so they were replaced), bioluminescent rim, uneven inner glow, halo and motes, on the macOS rounded-square body; plus a template ring-and-core mark for the menu bar.
+- `AURALIS/Assets.xcassets` added (AppIcon in all macOS sizes, MenuBarIcon as template); `ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon`; the menu bar item uses the mark instead of an SF Symbol.
+- `Tools/install.sh` builds Release and installs `/Applications/AURALIS.app`. Installed and registered; Spotlight finds it; the bundled `AppIcon.icns` shows the new icon.
+- Not yet seen by the owner in the menu bar (the running copy predates the icon).
+
+## 2026-12-12 — Kick zoom removed
+
+- At the owner's request the kick's camera push, swell and bulge routes were removed; the kick still flashes light and glow. Tests now check there is no push on any view and that the flash still scales with reactivity. 168 of 168 tests pass. Installed to /Applications and launched; owner: "it works now".
+
